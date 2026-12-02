@@ -50,7 +50,7 @@ endif ()
 
 include_directories(${PROJECT_SOURCE_DIR}/src)
 
-set(SOURCE_FILES src/Common.h src/ForwardRayTracing.h src/GIntegral.h src/IIntegral2.h src/IIntegral3.h src/ObjectPool.h src/Utils.h src/Integral.h src/Broyden.h)
+set(SOURCE_FILES src/Common.h src/ForwardRayTracing.h src/GIntegral.h src/IIntegral2.h src/IIntegralQ.h src/ObjectPool.h src/Utils.h src/Integral.h src/Broyden.h)
 
 #add_executable(KerrP2P src/Main.cpp ${SOURCE_FILES})
 #target_link_libraries(KerrP2P PRIVATE Boost::program_options ${LIBRARIES})
@@ -75,6 +75,10 @@ add_executable(tests tests/Test.cpp
 )
 target_compile_definitions(tests PRIVATE TESTS)
 target_link_libraries(tests PRIVATE ${LIBRARIES} Catch2::Catch2)
+
+# self-contained radial-integral references (scripts/radial_reference.py), no --data_path needed
+add_executable(radial_tests tests/RadialTest.cpp ${SOURCE_FILES})
+target_link_libraries(radial_tests PRIVATE ${LIBRARIES} Catch2::Catch2WithMain)
 
 # https://github.com/catchorg/Catch2/issues/2382
 # include(CTest)

@@ -2,7 +2,7 @@
 
 #include "Common.h"
 #include "IIntegral2.h"
-#include "IIntegral3.h"
+#include "IIntegralQ.h"
 #include "GIntegral.h"
 #include "ObjectPool.h"
 
@@ -171,7 +171,7 @@ class ForwardRayTracing
 {
     friend class IIntegral2<Real, Complex>;
 
-    friend class IIntegral3<Real, Complex>;
+    friend class IIntegralQ<Real, Complex>;
 
     friend class GIntegral<Real, Complex>;
 
@@ -305,9 +305,10 @@ private:
             return;
         }
 
+        // regions II and III and the boundary r3 = r4 between them: one route, whatever the rounding makes of the pair
         if (!radial_turning && nu_r == Sign::POSITIVE)
         {
-            I_integral_3->calc(false);
+            I_integral_q->calc();
             return;
         }
 
@@ -346,7 +347,7 @@ public:
     {
         reset_variables();
         I_integral_2 = std::make_shared<IIntegral2<Real, Complex>>(*this);
-        I_integral_3 = std::make_shared<IIntegral3<Real, Complex>>(*this);
+        I_integral_q = std::make_shared<IIntegralQ<Real, Complex>>(*this);
         G_integral = std::make_shared<GIntegral<Real, Complex>>(*this);
     }
 
@@ -361,7 +362,7 @@ public:
     }
 
     std::shared_ptr<IIntegral2<Real, Complex>> I_integral_2;
-    std::shared_ptr<IIntegral3<Real, Complex>> I_integral_3;
+    std::shared_ptr<IIntegralQ<Real, Complex>> I_integral_q;
     std::shared_ptr<GIntegral<Real, Complex>> G_integral;
 
     void calc_ray(const ForwardRayTracingParams<Real> &params)

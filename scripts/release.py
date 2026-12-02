@@ -3,6 +3,7 @@
 import os
 import glob
 import shutil
+import subprocess
 
 SOURCE_PATH = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../'))
 
@@ -28,7 +29,10 @@ def release_on_windows():
     test_data_path = os.path.join(SOURCE_PATH, "tests\data")
     print('Running tests...')
     print("Test data path: ", test_data_path)
-    os.system(os.path.join(release_dest_path, 'tests.exe') + f' --data_path "{test_data_path}"')
+    # argument lists, so a path with spaces needs no quoting; a failing suite fails the release
+    for cmd in ([os.path.join(release_dest_path, 'tests.exe'), '--data_path', test_data_path],
+                [os.path.join(release_dest_path, 'radial_tests.exe')]):
+        subprocess.run(cmd, check=True)
 
 if __name__ == '__main__':
     if os.name == 'nt':
