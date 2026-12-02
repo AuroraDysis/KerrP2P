@@ -6,7 +6,7 @@
 
 Rows: scripts/radial_rows.tsv, the 276 physical rows of the 2026-12-02 qualification of the retained-quadratic route
 (src/IIntegralQ.h; DaidalosWiki records, .scratch/2026-12-02-kerr-p2p/astra-ii-iii/inputs.tsv, verbatim), then two
-rows of the earlier fixture. Columns: id, name, kind, three inputs, chart sign, r_s, r_o, nu (1 outward, -1 inward
+rows of the earlier fixture and the two witnesses of the review of the port (EXTRA below). Columns: id, name, kind, three inputs, chart sign, r_s, r_o, nu (1 outward, -1 inward
 turning at r4, -2 inward with no turning point). The kinds (physical() below, as astra's input.jl):
 
     lambda  a, lambda, eta (exact rationals or decimals)        q       a, lambda, q; eta = q^2
@@ -23,12 +23,10 @@ r = r4 + v^2 on both legs. Orders 96 and 144 at 260 digits must agree to 1e-110 
 
 kappa[i][x] = |x dI_i/dx| / |I_i| for x = a, lambda, eta, r_s, r_o: |r_s f(r_s)| and |r_o f(r_o)| for the endpoints,
 |x int df/dx dr| for the parameters, the derivative under the integral (for a turning ray, a central difference of step
-2^-160 in each parameter, which moves the turn too). kappa[i][5] = g (|dI_i/dh_+| + |dI_i/dh_-|) / |I_i|, the
-horizons h_+- = 1 +- g moved alone in Delta = (r - h_+)(r - h_-) of the weights: the code rounds g = sqrt((1 - a)(1 + a))
-whatever its inputs and forms each horizon distance as (r - 1) -+ g. The test's tolerance is 64 max(1, kappa_i) eps(Real) |I_ref|, kappa_i the sum of the horizon term
-and the terms of the inputs that reach the code rounded: kappa eps bounds the effect of those roundings, and 64 the
-evaluation's own (the route targets eps / 64 in each Carlson series and makes a few dozen roundings in its arguments
-and assembly). A row whose path meets R < 0, or with an endpoint at r_+, has no reference.
+2^-160 in each parameter, which moves the turn too). The test's tolerance is 64 max(1, kappa_i) eps(Real) |I_ref|,
+kappa_i the sum of the terms of the inputs that reach the code rounded: kappa eps bounds the effect of that rounding,
+and 64 the evaluation's own (the route targets eps / 64 in each Carlson series and makes a few dozen roundings in its
+arguments and assembly). A row whose path meets R < 0, or with an endpoint at r_+, has no reference.
 
 Run from the repository root: uv run --script scripts/radial_reference.py [-j N]
 """
@@ -47,6 +45,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 EXTRA = [  # the earlier fixture's rows not among the qualification rows
     ["region II witness, inward (no turning point)", "lambda", "99/100", "1619/900", "5120000081/8100000000", "0", "2", "1000", "-2"],
     ["region II witness to infinity", "lambda", "99/100", "1619/900", "5120000081/8100000000", "0", "2", "inf", "1"],
+    # the 2026-12-02 review of the port: a near-extremal region-III ray whose uncentred resolvent bracket missed the
+    # centred root (a = 1 - 2^-53, eta = 3 + 2^-51), and a source 2^-106 / (2 g) outside r_+ whose rounded gap is zero
+    ["near-extremal resolvent, a = 1 - 2^-53, eta = 3 + 2^-51", "lambda",
+     "0.99999999999999988897769753748434595763683319091796875", "2",
+     "3.000000000000000444089209850062616169452667236328125", "0", "5/4", "3", "1"],
+    ["outer-horizon gap below the rounding, r_s = 1 + 2^-26", "q",
+     "0.99999999999999988897769753748434595763683319091796875", "1", "1/2", "0", "1.00000001490116119384765625", "2",
+     "1"],
 ]
 getcontext().prec = 2000
 
@@ -182,14 +188,12 @@ def integrate(inp, nu, rule, calcder=True):
     a, l, e, s, o = inp
     hp = 1 + mp.sqrt((1 - a) * (1 + a))
     if s == o:  # exact zeros, tolerance zero
-        return [mp.mpf(0)] * 3, [[mp.mpf(0)] * 6 for _ in range(3)]
+        return [mp.mpf(0)] * 3, [[mp.mpf(0)] * 5 for _ in range(3)]
     if o < s:
         v, k = integrate((a, l, e, o, s), nu, rule, calcder)
-        return [-x for x in v], [kk[:3] + [kk[4], kk[3], kk[5]] for kk in k]
+        return [-x for x in v], [kk[:3] + [kk[4], kk[3]] for kk in k]
     v = [mp.mpf(0)] * 3
     der = [[mp.mpf(0)] * 3 for _ in range(3)]
-    dh = [[mp.mpf(0)] * 2 for _ in range(3)]  # d I_i / d h_+, d I_i / d h_- with Delta = (r - h_+)(r - h_-)
-    hm = 1 - mp.sqrt((1 - a) * (1 + a))
     xs, ws = rule
     inf, turn = mp.isinf(o), nu == -1
     t = turnroot(a, l, e, s) if turn else mp.mpf(0)
@@ -207,9 +211,6 @@ def integrate(inp, nu, rule, calcder=True):
         for i in range(3):
             if not (inf and i == 2):
                 v[i] += fac * w[i]
-                part = w[i] - (r * r if i == 2 else 0) if i else 0  # the term over Delta
-                dh[i][0] += fac * part / (r - hp)
-                dh[i][1] += fac * part / (r - hm)
         if calcder and not turn:
             dw = dweights(a, l, r, w, d)
             for j in range(3):
@@ -243,14 +244,13 @@ def integrate(inp, nu, rule, calcder=True):
             vm, _ = integrate(tuple(xm), nu, rule, False)
             for i in range(3):
                 der[i][j] = (vp[i] - vm[i]) / (2 * h * inp[j])
-    k = [[mp.mpf(0)] * 6 for _ in range(3)]
+    k = [[mp.mpf(0)] * 5 for _ in range(3)]
     if calcder:
         for i in range(3):
             if inf and i == 2:
                 continue
             k[i] = [abs(inp[j] * der[i][j]) for j in range(3)] + [abs(s * weights(a, l, s)[0][i] / mp.sqrt(metric(a, l, e, s)[0])),
-                    mp.mpf(0) if inf else abs(o * weights(a, l, o)[0][i] / mp.sqrt(metric(a, l, e, o)[0])),
-                    (hp - 1) * (abs(dh[i][0]) + abs(dh[i][1]))]
+                    mp.mpf(0) if inf else abs(o * weights(a, l, o)[0][i] / mp.sqrt(metric(a, l, e, o)[0]))]
             k[i] = [x / abs(v[i]) for x in k[i]]
     if inf:
         v[2] = mp.inf
@@ -308,7 +308,7 @@ def main():
     head = ROOT / "tests" / "RadialReference.h"
     head.write_text("""// Generated by scripts/radial_reference.py; do not edit.
 // (I_r, I_phi, I_t) by Gauss-Legendre quadrature of the defining integrands at 260 digits (orders 96, 144 agree to 1e-110).
-// kappa[i]: |x dI_i/dx| / |I_i| for x = a, lambda, eta, r_s, r_o, and g |dI_i/dh_+-| / |I_i| for the horizons 1 +- g.
+// kappa[i]: |x dI_i/dx| / |I_i| for x = a, lambda, eta, r_s, r_o.
 #pragma once
 
 #include "Common.h"
@@ -321,7 +321,7 @@ struct RadialReference {
     Sign nu_r;
     RayStatus status;            // R_OUT_OF_RANGE with an "rp" endpoint: either a refusal or finite NORMAL values
     const char *integrals[3];    // "nan": divergent (I_t to infinity) or no integral
-    double kappa[3][6];          // |x dI_i/dx| / |I_i|, x = a, lambda, eta, r_s, r_o; g |dI_i/dh_+-| / |I_i|; zero: no reference
+    double kappa[3][5];          // |x dI_i/dx| / |I_i| for x = a, lambda, eta, r_s, r_o; zero without a reference
 };
 
 inline const RadialReference RADIAL_REFERENCE[] = {

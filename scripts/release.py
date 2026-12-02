@@ -13,6 +13,12 @@ def release_on_windows():
         print('Release path not found: ', release_source_path)
         return
 
+    # both suites must come from this build: a stale copy left in Release/ must not pass for a missing one
+    suites = ['tests.exe', 'radial_tests.exe']
+    for name in suites:
+        if not os.path.isfile(os.path.join(release_source_path, name)):
+            raise SystemExit(f'{name} not built in {release_source_path}')
+
     release_dest_path = os.path.join(SOURCE_PATH, 'Release')
     os.makedirs(release_dest_path, exist_ok=True)
 
@@ -30,9 +36,9 @@ def release_on_windows():
     print('Running tests...')
     print("Test data path: ", test_data_path)
     # argument lists, so a path with spaces needs no quoting; a failing suite fails the release
-    for cmd in ([os.path.join(release_dest_path, 'tests.exe'), '--data_path', test_data_path],
-                [os.path.join(release_dest_path, 'radial_tests.exe')]):
-        subprocess.run(cmd, check=True)
+    for name in suites:
+        args = ['--data_path', test_data_path] if name == 'tests.exe' else []
+        subprocess.run([os.path.join(release_source_path, name)] + args, check=True)
 
 if __name__ == '__main__':
     if os.name == 'nt':

@@ -6,6 +6,7 @@
 #include <boost/math/special_functions/cbrt.hpp>
 #include <boost/math/special_functions/ellint_rc.hpp>
 #include <boost/math/special_functions/log1p.hpp>
+#include <boost/multiprecision/cpp_int.hpp>
 
 #include <limits>
 #include <stdexcept>
@@ -17,7 +18,8 @@
 //
 // R = r^4 + A r^2 + B r + C = (r^2 + 2 c r + b) ((r - c)^2 + sigma), A = a^2 - lambda^2 - eta,
 // B = 2 (eta + (lambda - a)^2), C = -a^2 eta, from the largest zero z = 4 c^2 of the resolvent
-// f(z) = z ((A + z)^2 - 4 C) - B^2; b1 < 0 < b2 are the roots of the first factor. The pair r3, r4 = c +- sqrt(-sigma)
+// f(z) = z ((A + z)^2 - 4 C) - B^2 (read as a cubic in z - 4 near the extremal family z = 4, where the uncentred
+// form cancels); b1 < 0 < b2 are the roots of the first factor. The pair r3, r4 = c +- sqrt(-sigma)
 // is never formed: sigma < 0 (region II), = 0 (the double root) and > 0 (region III) are one case, and
 // Q(u) = (1 - c u)^2 + sigma u^2 > 0 on an exterior path. In u = 1/r, P(u) = u^4 R(1/u) = L1 L2 Q with monic
 // L_i = 1 - b_i u, dr / sqrt(R) = du / sqrt(P), and the five moments have weights 1, u^-1, u^-2, u / (1 - h_+ u),
@@ -27,7 +29,8 @@
 // admitted only with Z, m > 0, |v| < m^2 / 2 and each auxiliary R_J argument W > Z / 8, so every R_J and R_C below
 // has a positive last argument (Boost's ellint_rc and ellint_rj return a Cauchy principal value for a negative one;
 // none is passed); otherwise the panel is split at its midpoint in u. Short intervals enter as
-// du = ((r_o - r_s) / r_o) / r_s, pole factors as the horizon distance over r, the edge of I_2 as a quotient, not a
+// du = ((r_o - r_s) / r_o) / r_s, pole factors as the horizon distance over r (whose sign, and value where r - 1 and
+// sqrt((1 - a)(1 + a)) cancel, come from an exactly formed numerator), the edge of I_2 as a quotient, not a
 // difference. Where (I_+ - I_-) / (r_+ - r_-) cancels it is carried as a divided difference (Secant below); where
 // K_15 - I_0 cancels, the pole moment is a local series; a distant source uses the convergent expansion about
 // u = 0. Derivation and qualification: the astra research run of 2026-12-02 (DaidalosWiki records,
@@ -216,15 +219,21 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e) {
     const Real eps = std::numeric_limits<Real>::epsilon();
     const Real A = a * a - l * l - e, B = 2 * (e + sq(l - a)), C = -a * a * e;
     auto f = [&](const Real &z) { return z * (sq(A + z) - 4 * C) - B * B; };
+    // f(4 + y) = f4 + y (f1 + y (f2 + y)) with f4 formed from a - 1 and l - 2: near the extremal spherical family
+    // (z = 4) the uncentred f loses its sign to cancellation, so the bracket reads the centred form there
+    const Real al = a - 1, ll = l - 2, t = -2 * al - ll - al * ll, u = 2 * al - 3 * ll + al * ll - ll * ll;
+    const Real f4 = 16 * ((a * a + t) * u - t * e), f1 = sq(A + 4) - 4 * C + 8 * (A + 4), f2 = 2 * A + 12;
+    auto centred = [&](const Real &y) { return f4 + y * (f1 + y * (f2 + y)); };
+    auto sign = [&](const Real &z) { return abs(z - 4) < Real(1) / 4 ? centred(z - 4) : f(z); };
     // largest zero: above the local minimum when f is not positive there, else the only positive crossing
     Real lo = 0, hi = 2 + abs(A) + abs(B) + abs(C);
     const Real disc = A * A + 12 * C;
     if (disc >= 0) {
         const Real zm = (-2 * A + sqrt(disc)) / 3;
-        if (zm > 0 && f(zm) <= 0)
+        if (zm > 0 && sign(zm) <= 0)
             lo = zm;
     }
-    for (int it = 0; f(hi) < 0; ++it) {
+    for (int it = 0; sign(hi) < 0; ++it) {
         if (it > 4096)
             throw std::runtime_error("retained: resolvent bracket");
         hi *= 2;
@@ -233,7 +242,7 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e) {
         const Real mid = (lo + hi) / 2;
         if (mid == lo || mid == hi)
             break;
-        if (f(mid) > 0)
+        if (sign(mid) > 0)
             hi = mid;
         else
             lo = mid;
@@ -241,11 +250,9 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e) {
             break;
     }
     const Real z = (lo + hi) / 2;
-    Real v = sqrt(z), c = v / 2, offset = c - 1;
+    Real v = sqrt(z), c = v / 2, offset = c - 1, s = A + z;
     if (abs(z - 4) < Real(1) / 4) {
         // near the extremal spherical family resolve c - 1 in y = z - 4, even where 4 + y rounds to 4
-        const Real al = a - 1, ll = l - 2, t = -2 * al - ll - al * ll, u = 2 * al - 3 * ll + al * ll - ll * ll;
-        const Real f4 = 16 * ((a * a + t) * u - t * e), f1 = sq(A + 4) - 4 * C + 8 * (A + 4), f2 = 2 * A + 12;
         Real y = z - 4;
         for (int it = 0; it < 32; ++it) {
             const Real residual = f4 + y * (f1 + y * (f2 + y)), slope = f1 + y * (2 * f2 + 3 * y);
@@ -258,16 +265,17 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e) {
             }
             y = next;
         }
-        const Real shifted = f4 + y * (f1 + y * (f2 + y));
+        const Real shifted = centred(y);
         const Real bound = abs(f4) + abs(y) * (abs(f1) + abs(y) * (abs(f2) + abs(y)));
         // keep the refinement only in the basin of the bracketed zero
         if (abs(shifted) <= 64 * eps * bound && abs((z - 4) - y) <= sqrt(eps) * max(Real(1), abs(z))) {
             v = sqrt(4 + y);
             offset = y / (2 * (v + 2));
             c = 1 + offset;
+            s = (A + 4) + y;  // one root throughout the reconstruction: the refined y, not the bracketed z
         }
     }
-    const Real s = A + z, D = B / v;
+    const Real D = B / v;
     const Real b = s <= 0 ? (s - D) / 2 : 2 * C / (s + D);
     const Real b1 = -c - sqrt(c * c - b), b2 = b / b1;
     const Real H = (c - b1) * (c - b2);
@@ -307,8 +315,22 @@ class Evaluator {
     const Factors<Real> F;
     const Real D1, D2;
 
-    // r - r_+ (plus) or r - r_-
-    Real dist(const Real &r, bool plus) const { return isinf(r) ? r : plus ? (r - 1) - g : (r - 1) + g; }
+    // r - r_+ (plus) or r - r_-. Where r - 1 and g nearly cancel, the sign and the small distance come from the
+    // numerator (r - 1)^2 - (1 - a)(1 + a), formed exactly on the represented inputs, never from a rounded r_+
+    Real dist(const Real &r, bool plus) const {
+        using std::abs;
+        using std::max;
+        if (isinf(r))
+            return r;
+        const Real d = r - 1;
+        if (!plus)
+            return d + g;
+        if (!(abs(d - g) <= max(abs(d), g) / 2 && d + g > 0))
+            return d - g;
+        using boost::multiprecision::cpp_rational;
+        const cpp_rational dr = cpp_rational(r) - 1, ar(a);
+        return Real(cpp_rational(dr * dr - (1 - ar) * (1 + ar))) / (d + g);
+    }
 
     // r - c, from c - 1 where that offset is small
     Real cgap(const Real &r) const {

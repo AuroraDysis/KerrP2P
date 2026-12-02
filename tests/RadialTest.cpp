@@ -56,25 +56,28 @@ bool exterior(const Real &a, const Real &r) {
 // Radial integrals (I_r, I_phi, I_t) of Kerr null rays against Gauss-Legendre references written by
 // scripts/radial_reference.py: the 276 physical rows of the qualification of the retained-quadratic route
 // (src/IIntegralQ.h: regions II and III and their boundary r3 = r4, the witnesses of both reviews of the earlier
-// region-II fixes, region I and III controls) and two rows of the earlier fixture.
+// region-II fixes, region I and III controls), two rows of the earlier fixture, and the two witnesses of the review
+// of the port (a near-extremal resolvent; a source outside r_+ by less than the rounding of r_s - r_+).
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
-// inputs x of (a, lambda, eta, r_s, r_o) that reach the code rounded, and the horizon term g |dI_i/dh_+-| / |I_i| (the
-// code rounds g = sqrt((1 - a)(1 + a)) whatever its inputs and forms each horizon distance as (r - 1) -+ g), so
-// kappa_i eps bounds the effect of those roundings: an input exactly representable in Real is not rounded, and eta
-// counts unless the code's eta = q * q is exact. C bounds the evaluation's own rounding: 64 for the retained route, which targets eps / 64 in each Carlson
-// series and makes a few dozen roundings in its arguments and assembly. Counting every input instead (the
-// qualification's 64 max(1, kappa) eps) hides the loss of a stabiliser on the rows that need one,
-// whose exact inputs make kappa eps large: dropping the W subdivision multiplies the error of the binary64 snap witness
-// by 10^6, and forming 1/r_s - 1/r_o by subtraction loses every digit of the 2 -> 2 + 2^-51 row. Rows the
-// dispatch sends to IIntegral2's Legendre forms (region I, unchanged here) count every input, as that route was not
-// built for exact inputs, with the same C. One check is over it: the region-I outward row's I_phi at
-// cpp_bin_float_quad measured 288 kappa eps (q97876); it is printed as a known overrun of IIntegral2, not gated.
+// inputs x of (a, lambda, eta, r_s, r_o) that reach the code rounded, so kappa_i eps bounds the effect of that rounding:
+// an input exactly representable in Real is not rounded, and eta counts unless the code's eta = q * q is exact. C bounds
+// the evaluation's own rounding, its rounding of sqrt((1 - a)(1 + a)) included (the horizon distance is formed to
+// relative accuracy): 64 for the retained route, which targets eps / 64 in each Carlson series and makes a few dozen
+// roundings in its arguments and assembly. Counting every input instead (the qualification's 64 max(1, kappa) eps)
+// hides the loss of a stabiliser on the rows that need one, whose exact inputs make kappa eps large: dropping the W
+// subdivision multiplies the error of the binary64 snap witness by 10^6, and forming 1/r_s - 1/r_o by subtraction
+// loses every digit of the 2 -> 2 + 2^-51 row. Rows the dispatch sends to IIntegral2's Legendre forms (region I,
+// unchanged here) count every input, as that route was not built for exact inputs, with the same C. One result is
+// over it, pre-existing in IIntegral2: the region-I outward row's I_phi at 113 bits, 958 eps or 304 kappa eps
+// relative, 4.75 times this tolerance (q98399). That one value is held finite and under 8 times the tolerance (the
+// measurement and a margin of 1.7 for another compiler or library); the row's other values and precisions meet the
+// ordinary tolerance.
 //
 // Refusals: a row with an endpoint at the computed r_+ ("rp") may be refused (R_OUT_OF_RANGE) or give finite values,
-// as the rounding of 1 + sqrt(1 - a^2) falls against the route's (r - 1) - sqrt((1 - a)(1 + a)); no caller in the
-// package produces such an endpoint. A row with a reference may be refused only where rounding the inputs to Real puts
-// an endpoint at or inside r_+ (exact test on the represented values). The angular stage (GIntegral) can refuse a
+// as the rounding of 1 + sqrt(1 - a^2) falls against r_+ of the represented spin, whose side the route decides
+// exactly. A row with a reference may be refused only where rounding the inputs to Real puts an endpoint at or inside
+// r_+ (the same exact test on the represented values). The angular stage (GIntegral) can refuse a
 // tiny-eta ray on its own; the radial stage succeeded iff tau_o was set.
 TEMPLATE_TEST_CASE("Radial integrals against quadrature", "[radial]", TEST_TYPES) {
     using Real = std::tuple_element_t<0u, TestType>;
@@ -150,17 +153,18 @@ TEMPLATE_TEST_CASE("Radial integrals against quadrature", "[radial]", TEST_TYPES
                 continue;
             }
             const Real ref = boost::lexical_cast<Real>(ray.integrals[i]);
-            double kappa = ray.kappa[i][5];
+            double kappa = 0;
             for (int j = 0; j < 5; ++j)
                 kappa += rounded[j] || legendre ? ray.kappa[i][j] : 0;
             const Real err = abs(I[i] - ref);
             const Real tol = C * std::max(Real(1), Real(kappa)) * eps * abs(ref);
             INFO("integral " << i << ": |error| = " << err << ", tolerance = " << tol << ", kappa = " << kappa);
-            if (legendre && std::string(ray.name) == "region I outward" && i == 1) {
-                CHECK_NOFAIL(err <= tol);
-                if (!(err <= tol))
-                    std::cout << "radial " << TypeName<Real>::Get() << ": known IIntegral2 overrun, " << ray.name
-                              << ", integral 1: |error| / tolerance " << double(err / tol) << std::endl;
+            CHECK(boost::math::isfinite(I[i]));
+            if (legendre && std::string(ray.name) == "region I outward" && i == 1 &&
+                std::numeric_limits<Real>::digits == 113) {
+                CHECK(err <= 8 * tol);
+                std::cout << "radial " << TypeName<Real>::Get() << ": known IIntegral2 overrun, " << ray.name
+                          << ", integral 1: |error| / tolerance " << double(err / tol) << " (cap 8)" << std::endl;
                 continue;
             }
             CHECK(err <= tol);
