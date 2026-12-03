@@ -65,6 +65,8 @@ bool exterior(const Real &a, const Real &r) {
 // Two further pole rows make the small numerator test strict at binary64 and 113 bits.
 // The two extremal-horizon rows check paths outside a shared horizon and potential root.
 // The X1182 and S356 rows exercise the lower-turn product and the exact endpoint sign.
+// The two II/III triple-root rows exercise shifted factors and the divided horizon poles.
+
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
 // inputs x of (a, lambda, eta, r_s, r_o) that reach the code rounded, so kappa_i eps bounds the effect of that rounding:

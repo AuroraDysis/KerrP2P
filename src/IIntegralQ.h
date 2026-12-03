@@ -30,7 +30,7 @@
 // both pair factors have their sign flipped to make them positive, leaving their product and paired determinants
 // unchanged. A small real-pair m uses the positive linear factors with (2 t, 0) at a tagged turn. Near a double
 // root, the resolvent route corrects the centre with an exact residual. The shifted route instead deflates
-// R(1+x) by the two lower roots. Both evaluate the potential at the corrected centre to obtain sigma.
+// R(1+x) by the first real pair and evaluates the potential at the resulting centre, also for regions II and III.
 // One real duplication on (m, v, Z) covers a real, a double and a complex-conjugate pair. A panel is
 // admitted only with Z, m > 0, |v| < m^2 / 2 and each auxiliary R_J argument W > Z / 8, so every R_J and R_C below
 // has a positive last argument (Boost's ellint_rc and ellint_rj return a Cauchy principal value for a negative one;
@@ -232,7 +232,31 @@ struct Factors {
     Real b2_offset, b2_correction;
     Real lower_turn, upper_turn;
     bool shifted;
+
+    Real b2_minus_c() const {
+        return shifted ? Real((b2_offset-offset)+(b2_correction-correction)) : Real(b2-c);
+    }
+
+    Real quadratic_at_b2() const {
+        if (shifted && sigma < 0)
+            return ((b2_offset-lower_turn)+b2_correction)*((b2_offset-upper_turn)+b2_correction);
+        return sq<Real>(b2_minus_c())+sigma;
+    }
 };
+
+template<typename Real>
+std::pair<Real,Real> shifted_turns(const Real &off, const Real &correction, const Real &product, const Real &sigma) {
+    if (!(sigma < 0))
+        return {};
+    const Real gap = sqrt(-sigma);
+    // Form the root farther from 1 by addition, then recover the smaller offset by Vieta's product.
+    if (off >= 0) {
+        const Real hi = off + (correction+gap);
+        return {Real(product/hi), hi};
+    }
+    const Real lo = off + (correction-gap);
+    return {lo, Real(product/lo)};
+}
 
 // Coefficients of R(1+x), and a sign test with exact fallback when the
 // forward error of rounded Horner evaluation could change the sign.
@@ -292,10 +316,10 @@ public:
         throw std::runtime_error("retained: shifted root iterations");
     }
 
-    Factors<Real> factors(const Real &g) const {
+    Factors<Real> factors(const Real &bracket_hi, bool exterior_pair) const {
         const Real bound = 6 + abs(coefficients[0]) + abs(coefficients[1]) + abs(coefficients[2]);
         const auto [b1_shift, b1_low] = root(-bound, Real(-1));
-        const auto [b2_shift, b2_low] = root(Real(-1)/2, g);
+        const auto [b2_shift, b2_low] = root(Real(-1)/2, bracket_hi);
         const Rational x1 = Rational(b1_shift) + Rational(b1_low);
         const Rational x2 = Rational(b2_shift) + Rational(b2_low);
         // Backward division from the small coefficients preserves the cubic's linear and quadratic terms.
@@ -307,9 +331,9 @@ public:
         const Rational cr = Rational(off) + Rational(correction);
         const Rational q0 = t0/(-x2);
         const Real sigma(value(cr) / ((cr-x1)*(cr-x2)));
-        if (!(sigma < 0))
+        if (exterior_pair && !(sigma < 0))
             throw std::runtime_error("retained: shifted turning pair unresolved");
-        const Real upper = off + (correction + sqrt(-sigma)), lower = Real(q0)/upper;
+        const auto [lower, upper] = shifted_turns(off, correction, Real(q0), sigma);
         const Real b1(1+x1), b2(1+x2), c(1+cr);
         // The shifted factorisation must reconstruct the polynomial on its own coefficient scales.
         const Rational h0 = x1*x2, h1 = -(x1+x2), q1 = -2*cr;
@@ -325,7 +349,7 @@ public:
 
 // Polish the rounded root seeds in twofold arithmetic before deflating R(1+x).
 // If the correction loses more than 30 bits, use exact arithmetic for that step.
-inline bool shifted_double(double a, double l, double e, double b1, double b2, Factors<double> &result) {
+inline bool shifted_double(double a, double l, double e, double b1, double b2, bool exterior_pair, Factors<double> &result) {
     constexpr double eps = std::numeric_limits<double>::epsilon(), cancellation = 0x1p-30;
     // The simultaneous reversal keeps (1-a)^2 small without cancellation.
     if (a < 0) {
@@ -364,19 +388,19 @@ inline bool shifted_double(double a, double l, double e, double b1, double b2, F
     const Twofold numerator = f*f-delta*k;
     const double cabs = abs(centre.hi), pbound = cabs*(2+cabs)+abs(p.hi);
     const double bound = pbound*pbound+(centre.hi*centre.hi+g2.hi)*k.hi;
-    if (!(centre.hi > cancellation*(abs(t2.hi)+abs(x2.hi))))
+    if (!(abs(centre.hi) > cancellation*(abs(t2.hi)+abs(x2.hi))))
         return false;
     const Twofold h = (centre-x1)*(centre-x2);
     double sigma;
-    if (numerator.hi < -cancellation*bound) {
+    if (abs(numerator.hi) > cancellation*bound) {
         sigma = (numerator/h).hi;
     } else {
         const Rational cr = 1+Rational(centre.hi)+Rational(centre.lo);
         sigma = double(potential(cr, Rational(a), Rational(l), Rational(e)))/h.hi;
     }
-    if (!(sigma < 0))
+    if (!(std::isfinite(sigma) && (!exterior_pair || sigma < 0)))
         return false;
-    const double upper = centre.hi+(centre.lo+std::sqrt(-sigma)), lower = q0.hi/upper;
+    const auto [lower, upper] = shifted_turns(centre.hi, centre.lo, q0.hi, sigma);
     const double h0 = (x1*x2).hi, h1 = -(x1+x2).hi, q1 = -2*centre.hi;
     if (!(abs(h0*q0.hi-c0.hi) <= 64*eps*abs(h0*q0.hi) &&
           abs((h1*q0.hi+h0*q1)-c1.hi) <= 64*eps*(abs(h1*q0.hi)+abs(h0*q1)) &&
@@ -402,20 +426,21 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_rea
         return {b1, 1+b2off, 1+c, -c*c, c, Real(0), b2off, Real(0),
                 Real(0), four_real ? outside : Real(0), true};
     }
-    if (four_real && abs(a) > Real(1)/2) {
+    if (abs(a) > Real(1)/2) {
         const Real aa = a*a, p_half = Real(1)/4 + aa - a*l;
         const Real r_half = p_half*p_half - (aa-Real(3)/4)*(e+sq<Real>(l-a));
         if (r_half < 0) {
             if constexpr (std::is_same_v<Real,double>) {
                 Factors<double> result{};
-                if (shifted_double(a,l,e,b1_seed,b2_seed,result))
+                if (shifted_double(a,l,e,b1_seed,b2_seed,four_real,result))
                     return result;
             }
             const ShiftedQuartic<Real> p(a,l,e);
-            const Real g = sqrt((1-a)*(1+a));
-            if (p.sign(-Real(1)/2) < 0 && p.sign(g) > 0) {
+            // Without exterior turns, R(1)>0 can close the lower-root bracket below the horizon.
+            const Real bracket_hi = four_real ? Real(sqrt((1-a)*(1+a))) : Real(0);
+            if (p.sign(-Real(1)/2) < 0 && p.sign(bracket_hi) > 0) {
                 try {
-                    return p.factors(g);
+                    return p.factors(bracket_hi, four_real);
                 } catch (const std::runtime_error &) {
                     // Retry the established factorisation if the shifted roots cannot pass their residual checks.
                 }
@@ -567,7 +592,7 @@ class Evaluator {
     }
 
     Real quadratic(const Real &r, const Real &offset, bool close_turn) const {
-        if (F.shifted) {
+        if (F.shifted && F.sigma < 0) {
             const Real x = r-1, low = x-F.lower_turn, high = x-F.upper_turn;
             if (!close_turn && 16*abs(low) > abs(x)+abs(F.lower_turn) &&
                 16*abs(high) > abs(x)+abs(F.upper_turn))
@@ -723,7 +748,7 @@ class Evaluator {
         const Real qy = isinf(ro) ? Real(1) : sqrt(qo) / ro;
         const Real U = x1 * x2 * qy + y1 * y2 * qx, z = U * U;
         const Real du2 = du * du;
-        const Real b2c = F.shifted ? Real((F.b2_offset-F.offset)+(F.b2_correction-F.correction)) : Real(b2-c);
+        const Real b2c = F.b2_minus_c();
         Real m = z - du2 * ((b1 - c) * b2c + sigma);
         if (four_real && sigma < 0 && m < z / 4) {
             // Carlson's two arguments are positive sums in the real linear factors.
@@ -772,7 +797,9 @@ class Evaluator {
         auto cancels = [](const Real &K, const Real &J_) { return abs(K - J_) < (abs(K) + abs(J_)) / 32; };
         Real ip, im, dh;
         const Real rs_off = at_s ? turn_offset : Real(rs-1);
-        if (g == 0 || (g < rs_off / 8 && abs(2 - a * l) > 8 * g)) {
+        // On a shifted monotone path this margin keeps r-r_+ at least half of r-1.
+        const Real secant_limit = F.shifted && !four_real ? Real(rs_off/2) : Real(rs_off/8);
+        if (g == 0 || (g < secant_limit && abs(2 - a * l) > 8 * g)) {
             // the horizons are close against the path: evaluate on h = 1 + g in the secant algebra
             const Real w = g * g;
             const Secant<Real> h{Real(1), Real(1), w};
@@ -826,8 +853,7 @@ public:
           tol(boost::math::cbrt(sqrt(std::numeric_limits<Real>::epsilon() / 64))),
           eps(std::numeric_limits<Real>::epsilon()), four_real(four_real_), F(factors(a_, l_, e_, four_real, b1_seed, b2_seed)),
           D1(sq<Real>(F.b1 - F.c) + F.sigma),
-          D2(F.shifted ? Real(((F.b2_offset-F.lower_turn)+F.b2_correction)*
-                              ((F.b2_offset-F.upper_turn)+F.b2_correction)) : Real(sq<Real>(F.b2-F.c)+F.sigma)) {}
+          D2(F.quadratic_at_b2()) {}
 
     Real gap() const { return g; }
 
