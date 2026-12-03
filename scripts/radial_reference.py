@@ -18,9 +18,9 @@ The kinds (physical() below, as astra's input.jl):
 For each row (M = 1) the moments I_r = int dr / sqrt(R), I_phi = int a (2 r - a lambda) / (Delta sqrt(R)) dr and
 I_t = int (r^2 + 2 r (r^2 + a^2 - a lambda) / Delta) / sqrt(R) dr from r_s to r_o (signed), R = (r^2 + a^2 -
 a lambda)^2 - Delta (eta + (lambda - a)^2), Delta = r^2 - 2 r + a^2, by Gauss-Legendre quadrature of these integrands
-(not of any closed form) on panels that double their distance to r_+ (every singularity of the integrands lies at or
-below r_+ on these rows), the tail beyond max(16, 2 r_s) of an infinite observer in u = 1/r, an inward turning ray in
-r = r4 + v^2 or r = r3 - v^2 on both legs. Orders 96 and 144 at 260 digits must agree to 1e-110 relatively.
+(not of any closed form) on geometric panels resolving the horizon and the closest turning points. The infinite
+tail uses u = 1/r, and reflected legs use r = r4 + v^2 or r = r3 - v^2.
+Panels are refined until orders 96 and 144 at 260 digits agree to 1e-110 relatively.
 
 kappa[i][x] = |x dI_i/dx| / |I_i| for x = a, lambda, eta, r_s, r_o: |r_s f(r_s)| and |r_o f(r_o)| for the endpoints,
 |x int df/dx dr| for the parameters, the derivative under the integral (for a turning ray, a central difference of step
@@ -142,17 +142,22 @@ def dweights(a, l, r, w, d):
             (0, -a * a / d, -2 * r * a / d), (0, 0, 0))
 
 
-def turnroot(a, l, e, start, side):
-    """A simple turning point, bracketed from its allowed side."""
-    allowed = forbidden = start
-    step = mp.mpf("0.9" if side > 0 else "1.1")
-    for _ in range(256):
-        if metric(a, l, e, forbidden)[0] <= 0:
+def turnroot(a, l, e, start):
+    """Bracket the turn with a negative sample between the two outer roots."""
+    A = a * a - l * l - e
+    B = 2 * (e + (l - a) ** 2)
+    lo, hi = mp.sqrt(-A / 6), mp.sqrt(-A) + 1
+    for _ in range(mp.mp.prec + 6):
+        forbidden = (lo + hi) / 2
+        if metric(a, l, e, forbidden)[0] < 0:
             break
-        forbidden *= step
-        assert forbidden > 1
+        if 4 * forbidden ** 3 + 2 * A * forbidden + B < 0:
+            lo = forbidden
+        else:
+            hi = forbidden
     else:
-        raise ArithmeticError("could not bracket the turning point")
+        raise ArithmeticError("could not bracket the outer potential minimum")
+    allowed = start
     for _ in range(mp.mp.prec + 6):
         m = (allowed + forbidden) / 2
         if m in (allowed, forbidden):
@@ -190,26 +195,26 @@ def checked_rule(n):
     return xs, ws
 
 
-def integrate(inp, nu, rule, calcder=True):
+def integrate(inp, nu, rule, calcder=True, refinement=1):
     a, l, e, s, o = inp
     hp = 1 + mp.sqrt((1 - a) * (1 + a))
     inner_turn = nu == 2
     if s == o and not inner_turn:  # exact zeros, tolerance zero
         return [mp.mpf(0)] * 3, [[mp.mpf(0)] * 5 for _ in range(3)]
     if o < s and not inner_turn:
-        v, k = integrate((a, l, e, o, s), nu, rule, calcder)
+        v, k = integrate((a, l, e, o, s), nu, rule, calcder, refinement)
         return (v if nu == -3 else [-x for x in v]), [kk[:3] + [kk[4], kk[3]] for kk in k]
     v = [mp.mpf(0)] * 3
     der = [[mp.mpf(0)] * 3 for _ in range(3)]
     xs, ws = rule
     inf, turn = mp.isinf(o), nu == -1 or inner_turn
     side = -1 if inner_turn else 1
-    t = turnroot(a, l, e, max(s, o) if inner_turn else s, side) if turn else mp.mpf(0)
+    t = turnroot(a, l, e, max(s, o) if inner_turn else s) if turn else mp.mpf(0)
     A, B = a * a - l * l - e, 2 * (e + (l - a) ** 2)
 
     def sample(r, jac, tv):
         R, gr, _, _ = metric(a, l, e, r)
-        if turn:  # R(t + side * v^2) / v^2 from the quartic's coefficients
+        if tv is not None:  # R(t + side * v^2) / v^2 from the quartic's coefficients
             q = side * tv * tv
             fac = jac * 2 / mp.sqrt(side * (4 * t ** 3 + 2 * A * t + B + q * (6 * t * t + A + q * (4 * t + q))))
         else:
@@ -229,31 +234,49 @@ def integrate(inp, nu, rule, calcder=True):
 
     legs = ((s, t), (o, t)) if inner_turn else ((t, s), (t, o)) if turn else ((s, o),)
     for low, high in legs:
-        edge, stop = low, (max(mp.mpf(16), 2 * low) if inf else high)
-        while edge < stop:  # panels double their distance to r_+
-            en = min(stop, edge + max(edge - hp, (t - hp) / 2 if turn else mp.mpf(0)))
-            if inner_turn:
-                left, right = mp.sqrt(t - en), mp.sqrt(t - edge)
-            else:
-                left, right = (mp.sqrt(edge - t), mp.sqrt(en - t)) if turn else (edge, en)
-            half = (right - left) / 2
-            mid = left + half
-            for x, w in zip(xs, ws):
-                q = mid + half * x
-                sample(t + side * q * q if turn else q, w * half, q)
-            edge = en
-        if inf:
+        tail = mp.isinf(high)
+        stop = max(mp.mpf(16), 2 * low) if tail else high
+        if turn:
+            end = t - low if inner_turn else stop - t
+            scale = abs(4 * t ** 3 + 2 * A * t + B) / (6 * t * t + abs(A))
+            edge = mp.mpf(0)
+            while edge < end:
+                # Resolve the variation from the nearby root as well as the horizon pole.
+                width = min(max(edge, scale), (t + side * edge - hp) / 2) / refinement
+                en = min(end, edge + width)
+                assert en > edge
+                left, right = mp.sqrt(edge), mp.sqrt(en)
+                half = (right - left) / 2
+                for x, w in zip(xs, ws):
+                    q = left + half * (1 + x)
+                    sample(t + side * q * q, w * half, q)
+                edge = en
+        else:
+            midpoint = (low + stop) / 2
+            for edge, direction in ((low, 1), (stop, -1)):
+                while direction * (midpoint - edge) > 0:
+                    R, _, _, _ = metric(a, l, e, edge)
+                    slope = 4 * edge ** 3 + 2 * A * edge + B
+                    width = (edge - hp) / 2
+                    if slope:
+                        width = min(width, abs(R / slope))
+                    half = min(width / refinement, abs(midpoint - edge)) / 2
+                    assert half > 0
+                    for x, w in zip(xs, ws):
+                        sample(edge + direction * half * (1 + x), w * half, None)
+                    edge += 2 * direction * half
+        if tail:
             for x, w in zip(xs, ws):
                 u = (1 + x) / (2 * stop)
-                sample(1 / u, w / (2 * stop * u * u), 0)
+                sample(1 / u, w / (2 * stop * u * u), None)
     if turn and calcder:  # a central difference moves the turn and both legs
         h = mp.mpf(2) ** -160
         for j in range(3):
             xp, xm = list(inp), list(inp)
             xp[j] *= 1 + h
             xm[j] *= 1 - h
-            vp, _ = integrate(tuple(xp), nu, rule, False)
-            vm, _ = integrate(tuple(xm), nu, rule, False)
+            vp, _ = integrate(tuple(xp), nu, rule, False, refinement)
+            vm, _ = integrate(tuple(xm), nu, rule, False, refinement)
             for i in range(3):
                 der[i][j] = (vp[i] - vm[i]) / (2 * h * inp[j])
     k = [[mp.mpf(0)] * 5 for _ in range(3)]
@@ -290,11 +313,13 @@ def reference(job):
         return i, row, strs, None, None, None, status
     if nu == -2:
         return i, row, strs, None, None, None, status
-    v0, _ = integrate(inp, nu, rules[0], False)
-    v, k = integrate(inp, nu, rules[1])
-    delta = max((abs((x - y) / x) for x, y in zip(v, v0) if mp.isfinite(x) and x != 0), default=mp.mpf(0))
-    assert delta < mp.mpf("1e-110"), (i, row[0], delta)
-    return i, row, strs, v, k, delta, status
+    for refinement in (1, 2, 4, 8):
+        v0, _ = integrate(inp, nu, rules[0], False, refinement)
+        v, k = integrate(inp, nu, rules[1], True, refinement)
+        delta = max((abs((x - y) / x) for x, y in zip(v, v0) if mp.isfinite(x) and x != 0), default=mp.mpf(0))
+        if delta < mp.mpf("1e-110"):
+            return i, row, strs, v, k, delta, status
+    raise ArithmeticError((i, row[0], delta))
 
 
 def main():

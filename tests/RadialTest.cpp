@@ -59,6 +59,7 @@ bool exterior(const Real &a, const Real &r) {
 // region-II fixes, region I and III controls), two rows of the earlier fixture, and the two witnesses of the review
 // of the port (a near-extremal resolvent; a source outside r_+ by less than the rounding of r_s - r_+), plus the
 // region-I regressions for a reflected horizon pole, the lower exterior component, and short and far intervals.
+// The 26 near-horizon and near-critical rows cover the small pole residue and near-double-root conditioning.
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
 // inputs x of (a, lambda, eta, r_s, r_o) that reach the code rounded, so kappa_i eps bounds the effect of that rounding:
