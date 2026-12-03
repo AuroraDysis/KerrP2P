@@ -2,6 +2,7 @@
 
 #include "Common.h"
 #include "Integral.h"
+#include "RadialPath.h"
 
 #include <boost/math/special_functions/cbrt.hpp>
 #include <boost/math/special_functions/ellint_rc.hpp>
@@ -36,7 +37,7 @@
 // sqrt((1 - a)(1 + a)) cancel, come from an exactly formed numerator), and the edge of I_2 as a quotient.
 // At a close inner turn with a separated b2, R(r_+) resolves the outer pole distance. A small outer pole residue
 // uses the difference of squares of 2 - a lambda and 2g in the azimuth and time assembly.
-// The cluster near the extremal triple root uses the next working precision in the same interval evaluation.
+// Near the extremal cluster, the positive lower root and the turn radii retain their offsets from r=1.
 // Where (I_+ - I_-) / (r_+ - r_-) cancels it is carried as a divided difference (Secant below); where
 // K_15 - I_0 cancels, the pole moment is a local series; a distant source uses the convergent expansion about
 // u = 0. Derivation and qualification: the astra research run of 2026-12-02 (DaidalosWiki records,
@@ -47,8 +48,6 @@ using std::abs;
 using std::max;
 using std::min;
 using std::sqrt;
-
-using Rational = boost::multiprecision::cpp_rational;
 
 inline Rational potential(const Rational &r, const Rational &a, const Rational &l, const Rational &e) {
     const Rational d = r - 1, p = r * r + a * a - a * l, al = l - a;
@@ -228,6 +227,98 @@ template<typename Real>
 struct Factors {
     Real b1, b2, c, sigma, offset;  // offset = c - 1, resolved in its own coordinate near c = 1
     Real correction;                // low part of c after the exact-residual Newton step
+    Real b2_offset, b2_correction;
+    Real lower_turn, upper_turn;
+    bool shifted;
+};
+
+// Coefficients of R(1+x), and a sign test with exact fallback when the
+// forward error of rounded Horner evaluation could change the sign.
+template<typename Real>
+class ShiftedQuartic {
+    using Polynomial = std::array<Rational, 5>;
+    const Polynomial exact;
+    const std::array<Real, 5> coefficients;
+
+    static Polynomial form(const Rational &a, const Rational &l, const Rational &e) {
+        const Rational p = (1 - a) * (1 - a) + a * (2 - l);
+        const Rational k = e + (l - a) * (l - a);
+        return {p*p + (1-a)*(1+a)*k, 4*p, 4+2*p-k, 4, 1};
+    }
+
+    Rational value(const Rational &x) const {
+        return (((x + 4)*x + exact[2])*x + exact[1])*x + exact[0];
+    }
+
+public:
+    ShiftedQuartic(const Real &a, const Real &l, const Real &e)
+        : exact(form(Rational(a), Rational(l), Rational(e))),
+          coefficients{Real(exact[0]), Real(exact[1]), Real(exact[2]), Real(4), Real(1)} {}
+
+    int sign(const Real &x) const {
+        const Real ax = abs(x);
+        Real y = 1, scale = 1;
+        for (int i = 3; i >= 0; --i) {
+            y = y*x + coefficients[i];
+            scale = scale*ax + abs(coefficients[i]);
+        }
+        if (abs(y) > 16 * std::numeric_limits<Real>::epsilon() * scale)
+            return y > 0 ? 1 : -1;
+        const Rational r = value(Rational(x));
+        return r > 0 ? 1 : r < 0 ? -1 : 0;
+    }
+
+    std::pair<Real, Real> root(Real lo, Real hi) const {
+        const int low_sign = sign(lo), high_sign = sign(hi);
+        if (low_sign * high_sign != -1)
+            throw std::runtime_error("retained: shifted root bracket");
+        for (int i = 0; i < 4096; ++i) {
+            const Real mid = (lo + hi) / 2;
+            if (mid == lo || mid == hi) {
+                const Rational x(mid);
+                const Rational slope = ((4*x + 12)*x + 2*exact[2])*x + exact[1];
+                return {mid, Real(-value(x) / slope)};
+            }
+            const int s = sign(mid);
+            if (s == 0)
+                return {mid, Real(0)};
+            if (s == low_sign)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        throw std::runtime_error("retained: shifted root iterations");
+    }
+
+    Factors<Real> factors(const Real &g) const {
+        const Real bound = 6 + abs(coefficients[0]) + abs(coefficients[1]) + abs(coefficients[2]);
+        const auto [b1_shift, b1_low] = root(-bound, Real(-1));
+        const auto [b2_shift, b2_low] = root(Real(-1)/2, g);
+        const Rational x1 = Rational(b1_shift) + Rational(b1_low);
+        const Rational x2 = Rational(b2_shift) + Rational(b2_low);
+        // Backward division from the small coefficients preserves the cubic's linear and quadratic terms.
+        const Rational t0 = -exact[0]/x1;
+        const Rational t1 = (t0 - exact[1])/x1;
+        const Rational t2 = (t1 - exact[2])/x1;
+        const Rational centre = -(t2 + x2)/2;
+        const Real off(centre), correction(centre - Rational(off));
+        const Rational cr = Rational(off) + Rational(correction);
+        const Rational q0 = t0/(-x2);
+        const Real sigma(value(cr) / ((cr-x1)*(cr-x2)));
+        if (!(sigma < 0))
+            throw std::runtime_error("retained: shifted turning pair unresolved");
+        const Real upper = off + (correction + sqrt(-sigma)), lower = Real(q0)/upper;
+        const Real b1(1+x1), b2(1+x2), c(1+cr);
+        // The shifted factorisation must reconstruct the polynomial on its own coefficient scales.
+        const Rational h0 = x1*x2, h1 = -(x1+x2), q1 = -2*cr;
+        const Polynomial rebuilt{h0*q0, h1*q0+h0*q1, h0+h1*q1+q0, h1+q1, 1};
+        const Polynomial scale{abs(h0*q0), abs(h1*q0)+abs(h0*q1), abs(h0)+abs(h1*q1)+abs(q0), abs(h1)+abs(q1), 1};
+        const Rational bound_eps = Rational(std::numeric_limits<Real>::epsilon()) * 64;
+        for (std::size_t i = 0; i < exact.size(); ++i)
+            if (abs(rebuilt[i]-exact[i]) > bound_eps*scale[i])
+                throw std::runtime_error("retained: shifted factor residual");
+        return {b1,b2,c,sigma,off,correction,b2_shift,b2_low,lower,upper,true};
+    }
 };
 
 // R = (r^2 + 2 c r + b) ((r - c)^2 + sigma) from the Kerr coefficients, without the individual roots of the pair
@@ -236,6 +327,29 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_rea
     using std::abs;
     using std::max;
     using std::sqrt;
+    if (abs(a) == 1 && l == 2*a) {
+        // The exact double horizon factor also covers the extremal triple root.
+        const Real d = sqrt(1+e), outside = (e-3)/(d+2);
+        const Real b1 = -1-d, b2off = four_real ? Real(0) : outside;
+        const Real c = four_real ? Real(outside/2) : Real(0);
+        return {b1, 1+b2off, 1+c, -c*c, c, Real(0), b2off, Real(0),
+                Real(0), four_real ? outside : Real(0), true};
+    }
+    if (four_real && abs(a) > Real(1)/2) {
+        const Real aa = a*a, p_half = Real(1)/4 + aa - a*l;
+        const Real r_half = p_half*p_half - (aa-Real(3)/4)*(e+sq<Real>(l-a));
+        if (r_half < 0) {
+            const ShiftedQuartic<Real> p(a,l,e);
+            const Real g = sqrt((1-a)*(1+a));
+            if (p.sign(-Real(1)/2) < 0 && p.sign(g) > 0) {
+                try {
+                    return p.factors(g);
+                } catch (const std::runtime_error &) {
+                    // Retry the established factorisation if the shifted roots cannot pass their residual checks.
+                }
+            }
+        }
+    }
     const Real eps = std::numeric_limits<Real>::epsilon();
     const Real A = a * a - l * l - e, B = 2 * (e + sq<Real>(l - a)), C = -a * a * e;
     auto f = [&](const Real &z) -> Real { return z * (sq<Real>(A + z) - 4 * C) - B * B; };
@@ -328,7 +442,7 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_rea
     const Real norm = max(max(max(Real(1), abs(A)), max(abs(B), abs(C))), max(sq(sq(b1)), sq(sq(c))));
     if (!(max(max(abs(c0 - A), abs(c1 - B)), abs(c2 - C)) <= 128 * eps * norm))
         throw std::runtime_error("retained: factor reconstruction residual");
-    return {b1, b2, c, sigma, offset, correction};
+    return {b1, b2, c, sigma, offset, correction, b2-1, Real(0), Real(0), Real(0), false};
 }
 
 // I_0, I_1, I_2, I_+, I_-, D_h = (I_+ - I_-) / (r_+ - r_-) over one leg, the moments of 1, r, r^2, 1 / (r - r_+),
@@ -372,16 +486,27 @@ class Evaluator {
     // r - c, from c - 1 where that offset is small
     Real cgap(const Real &r) const {
         using std::abs;
-        const Real gap = abs(F.offset) < Real(1) / 4 ? Real((r - 1) - F.offset) : Real(r - F.c);
+        const Real gap = F.shifted || abs(F.offset) < Real(1) / 4 ? Real((r - 1) - F.offset) : Real(r - F.c);
         return gap - F.correction;
     }
 
+    Real b2gap(const Real &r) const {
+        return F.shifted ? Real(((r-1)-F.b2_offset)-F.b2_correction) : Real(r - F.b2);
+    }
+
     Real quadratic(const Real &r, const Real &offset, bool close_turn) const {
-        const Real q = offset * offset + F.sigma;
-        if (!close_turn && (F.sigma >= 0 || abs(q) * 16 > offset * offset - F.sigma))
-            return q;
+        if (F.shifted) {
+            const Real x = r-1, low = x-F.lower_turn, high = x-F.upper_turn;
+            if (!close_turn && 16*abs(low) > abs(x)+abs(F.lower_turn) &&
+                16*abs(high) > abs(x)+abs(F.upper_turn))
+                return low*high;
+        } else {
+            const Real q = offset * offset + F.sigma;
+            if (!close_turn && (F.sigma >= 0 || abs(q) * 16 > offset * offset - F.sigma))
+                return q;
+        }
         // Recover the small factor and its sign from the potential at the represented radius.
-        return Real(potential(Rational(r), Rational(a), Rational(l), Rational(e))) / ((r - F.b1) * (r - F.b2));
+        return Real(potential(Rational(r), Rational(a), Rational(l), Rational(e))) / ((r - F.b1) * b2gap(r));
     }
 
     // the pole moment by the series of the weighted density on [mid - half, mid + half] in u (when K_15 - I_0 cancels)
@@ -389,7 +514,10 @@ class Evaluator {
     H localpole(const Real &mid, const Real &half, const H &h, int depth) const {
         using std::abs;
         using std::sqrt;
-        const Real x1 = 1 - F.b1 * mid, x2 = 1 - F.b2 * mid, a0 = 1 - F.c * mid, q0 = a0 * a0 + F.sigma * mid * mid;
+        const Real x1 = 1 - F.b1 * mid;
+        const Real x2 = F.shifted ? Real((1-mid) - F.b2_offset*mid - F.b2_correction*mid) : Real(1-F.b2*mid);
+        const Real a0 = F.shifted ? Real((1-mid) - F.offset*mid - F.correction*mid) : Real(1-F.c*mid);
+        const Real q0 = a0 * a0 + F.sigma * mid * mid;
         const H lh = 1 - h * mid;
         const Real t1 = -F.b1 * half / x1, t2 = -F.b2 * half / x2;
         const Real q1 = 2 * half * (F.sigma * mid - F.c * a0) / q0, q2 = half * half * (F.c * F.c + F.sigma) / q0;
@@ -479,7 +607,7 @@ class Evaluator {
     }
 
     Moments<Real> leg(const Real &rs, const Real &ro, int depth, Turn turn = Turn::none,
-                      const Real &turn_distance = Real(0)) const {
+                      const Real &turn_distance = Real(0), const Real &turn_offset = Real(0)) const {
         using std::abs;
         using std::max;
         using std::min;
@@ -492,12 +620,15 @@ class Evaluator {
         }
         const Real b1 = F.b1, b2 = F.b2, c = F.c, sigma = F.sigma;
         const Real cs = cgap(rs), co = cgap(ro);
-        if (!(rs > b2 && (sigma > 0 || (cs >= 0 && co >= 0) || (cs <= 0 && co <= 0))))
+        const bool at_s = F.shifted && turn == Turn::lower_endpoint, at_o = F.shifted && turn == Turn::upper_endpoint;
+        const Real bs = at_s ? Real((turn_offset-F.b2_offset)-F.b2_correction) : b2gap(rs);
+        const Real bo = at_o ? Real((turn_offset-F.b2_offset)-F.b2_correction) : b2gap(ro);
+        if (!(bs > 0 && (sigma > 0 || (cs >= 0 && co >= 0) || (cs <= 0 && co <= 0))))
             throw Refusal("retained: R <= 0 on the path");
         if (!isinf(ro) && ro > max(65536 * rs, 64 * M)) {
             // keep the Carlson edge below a split at 32 M; the far expansion carries the logarithm beyond
             const Real mid = 32 * M;
-            return leg(rs, mid, depth + 1, turn, turn_distance) + far(mid, ro);
+            return leg(rs, mid, depth + 1, turn, turn_distance, turn_offset) + far(mid, ro);
         }
         Real width = ro - rs;
         const bool close_turn = turn != Turn::none && width <= rs / 8;
@@ -514,13 +645,14 @@ class Evaluator {
             return {};
         const Real x = 1 / rs, y = isinf(ro) ? Real(0) : 1 / ro, du = isinf(ro) ? x : (width / ro) / rs;
         auto rootfac = [&](const Real &q, const Real &r) { return isinf(r) ? Real(1) : (r - q) / r; };
-        const Real x1 = sqrt(rootfac(b1, rs)), x2 = sqrt(rootfac(b2, rs));
-        const Real y1 = sqrt(rootfac(b1, ro)), y2 = sqrt(rootfac(b2, ro));
+        const Real x1 = sqrt(rootfac(b1, rs)), x2 = sqrt(bs/rs);
+        const Real y1 = sqrt(rootfac(b1, ro)), y2 = isinf(ro) ? Real(1) : Real(sqrt(bo/ro));
         const Real qx = sqrt(qs) / rs;
         const Real qy = isinf(ro) ? Real(1) : sqrt(qo) / ro;
         const Real U = x1 * x2 * qy + y1 * y2 * qx, z = U * U;
         const Real du2 = du * du;
-        Real m = z - du2 * ((b1 - c) * (b2 - c) + sigma);
+        const Real b2c = F.shifted ? Real((F.b2_offset-F.offset)+(F.b2_correction-F.correction)) : Real(b2-c);
+        Real m = z - du2 * ((b1 - c) * b2c + sigma);
         if (four_real && sigma < 0 && m < z / 4) {
             // Carlson's two arguments are positive sums in the real linear factors.
             const Real gap = sqrt(-sigma);
@@ -539,8 +671,9 @@ class Evaluator {
         const Real v = -sigma * sq<Real>((b1 - b2) * du2);
         const Real w0 = z - du2 * D2;
         const Real wscale = du2 * D1;
-        auto wh = [&](const auto &h) -> std::decay_t<decltype(h)> { return z - wscale * (b2 - h) / (b1 - h); };
-        const Real wp = wh(hp), wm = wh(hm);
+        const Real bp = F.shifted ? Real((F.b2_offset-g)+F.b2_correction) : Real(b2-hp);
+        const Real bm = F.shifted ? Real((F.b2_offset+g)+F.b2_correction) : Real(b2-hm);
+        const Real wp = z - wscale*bp/(b1-hp), wm = z - wscale*bm/(b1-hm);
         if (!(m > 0 && abs(v) < m * m / 2 && min(min(wp, wm), isinf(ro) ? z : w0) > z / 8)) {
             // a margin fails (an auxiliary W near zero, a turn nearby): split at the midpoint in u
             if (depth >= 256)
@@ -548,8 +681,8 @@ class Evaluator {
             const Real mid = isinf(ro) ? 2 * rs : rs / (Real(1) / 2 + (rs / ro) / 2);
             if (!(rs < mid && mid < ro))
                 throw std::runtime_error("retained: no interior split");
-            return leg(rs, mid, depth + 1, turn == Turn::lower_endpoint ? turn : Turn::none, turn_distance) +
-                   leg(mid, ro, depth + 1, turn == Turn::upper_endpoint ? turn : Turn::none, turn_distance);
+            return leg(rs, mid, depth + 1, turn == Turn::lower_endpoint ? turn : Turn::none, turn_distance, turn_offset) +
+                   leg(mid, ro, depth + 1, turn == Turn::upper_endpoint ? turn : Turn::none, turn_distance, turn_offset);
         }
         const Real J = 2 * du * symmetric(m, v, z, z, tol, false);
         // K_i5 = int L_i / L_5 du / sqrt(P) for the fifth factor L_5 with values fx, fy at the ends, d5 = d_i5
@@ -566,13 +699,16 @@ class Evaluator {
         };
         auto cancels = [](const Real &K, const Real &J_) { return abs(K - J_) < (abs(K) + abs(J_)) / 32; };
         Real ip, im, dh;
-        if (g == 0 || (g < (rs - 1) / 8 && abs(2 - a * l) > 8 * g)) {
+        const Real rs_off = at_s ? turn_offset : Real(rs-1);
+        if (g == 0 || (g < rs_off / 8 && abs(2 - a * l) > 8 * g)) {
             // the horizons are close against the path: evaluate on h = 1 + g in the secant algebra
             const Real w = g * g;
             const Secant<Real> h{Real(1), Real(1), w};
-            const Secant<Real> hx{(rs - 1) / rs, -1 / rs, w};
-            const Secant<Real> hy = isinf(ro) ? Secant<Real>{Real(1), Real(0), w} : Secant<Real>{(ro - 1) / ro, -1 / ro, w};
-            const Secant<Real> K = ratio(1, b1 - h, wh(h), hx, hy);
+            const Real ro_off = at_o ? turn_offset : Real(ro-1);
+            const Secant<Real> hx{rs_off / rs, -1 / rs, w};
+            const Secant<Real> hy = isinf(ro) ? Secant<Real>{Real(1), Real(0), w} : Secant<Real>{ro_off / ro, -1 / ro, w};
+            const Secant<Real> b2h{F.shifted ? Real(F.b2_offset+F.b2_correction) : Real(b2-1), Real(-1), w};
+            const Secant<Real> K = ratio(1, b1 - h, z-wscale*b2h/(b1-h), hx, hy);
             const Secant<Real> p = cancels(K.m, J) ? localpole(y + du / 2, du / 2, h, 0) : (K - J) / (h - b1);
             ip = p.m + g * p.d;
             im = p.m - g * p.d;
@@ -595,9 +731,17 @@ class Evaluator {
         const Real k21 = 2 * du * (du2 * D2 * symmetric(m, v, z, z, tol, true) / 3 + x2 * y2 / (x1 * y1 * U));
         // I_2 = E(r_o) - E(r_s) + ..., E = sqrt(R) / (r - b1), with the difference formed as a quotient; the identity
         // behind it needs a quartic without a cubic term, as Kerr's R is (r^4 + A r^2 + B r + C)
-        const Real fs = sqrt(qs * (rs - b2) / (rs - b1)), fo = sqrt(qo * (ro - b2) / (ro - b1));
+        const Real fs = sqrt(qs * bs / (rs - b1)), fo = sqrt(qo * bo / (ro - b1));
         const Real h1 = (b1 - b2) * D1;
-        const Real edge = width * ((ro + rs + 2 * b1) - h1 / ((ro - b1) * (rs - b1))) / (fo + fs);
+        Real edge;
+        if (at_s)
+            edge = fo;
+        else if (at_o)
+            edge = -fs;
+        else if (F.shifted)
+            edge = width * (bo*(cs+co)/(ro-b1) + qs*(b2-b1)/((ro-b1)*(rs-b1))) / (fo+fs);
+        else
+            edge = width * ((ro + rs + 2 * b1) - h1 / ((ro - b1) * (rs - b1))) / (fo + fs);
         const Real j2 = edge + b1 * b1 * J + D1 * (k21 - J) / 2;
         return {J, j1, j2, ip, im, dh};
     }
@@ -610,9 +754,18 @@ public:
           tol(boost::math::cbrt(sqrt(std::numeric_limits<Real>::epsilon() / 64))),
           eps(std::numeric_limits<Real>::epsilon()), four_real(four_real_), F(factors(a_, l_, e_, four_real)),
           D1(sq<Real>(F.b1 - F.c) + F.sigma),
-          D2(sq<Real>(F.b2 - F.c) + F.sigma) {}
+          D2(F.shifted ? Real(((F.b2_offset-F.lower_turn)+F.b2_correction)*
+                              ((F.b2_offset-F.upper_turn)+F.b2_correction)) : Real(sq<Real>(F.b2-F.c)+F.sigma)) {}
 
     Real gap() const { return g; }
+
+    std::array<Real, 4> exterior_roots() const {
+        const Real d = sqrt(-F.sigma);
+        const Real c = F.c + F.correction;
+        const Real lo = F.shifted ? Real(1 + F.lower_turn) : Real(c-d);
+        const Real hi = F.shifted ? Real(1 + F.upper_turn) : Real(c+d);
+        return {F.b1, F.b2, lo, hi};
+    }
 
     Real residue(bool plus) const {
         const Rational k = 2 - Rational(a) * Rational(l);
@@ -637,8 +790,7 @@ public:
         return leg(rs, ro, 0);
     }
 
-    Moments<Real> four_real_moments(const Real &rs, const Real &ro, Sign direction, bool reflected) const {
-        const bool inner = cgap(rs) < 0 && cgap(ro) < 0;
+    Moments<Real> four_real_moments(const Real &rs, const Real &ro, Sign direction, bool reflected, bool inner) const {
         if (!reflected && !inner)
             return moments(rs, ro);
         if (!(dist(rs, true) > 0 && dist(ro, true) > 0))
@@ -650,12 +802,14 @@ public:
         if (!(F.sigma < 0))
             throw Refusal("retained: no simple turning point");
         const Real gap = sqrt(-F.sigma), shift = inner ? Real(F.correction - gap) : Real(F.correction + gap);
-        const Real rt = abs(F.offset) < Real(1) / 4 ? Real(1 + (F.offset + shift)) : Real(F.c + shift);
+        const Real turn_offset = F.shifted ? (inner ? F.lower_turn : F.upper_turn) : Real(F.offset + shift);
+        const Real rt = F.shifted || abs(F.offset) < Real(1) / 4 ? Real(1 + turn_offset) : Real(F.c + shift);
         const Real centre_distance = (F.offset - g) + F.correction;
-        Real turn_distance = inner ? Real(centre_distance - gap) : Real(centre_distance + gap);
-        const Real other = centre_distance + gap;
-        const Real horizon_to_b2 = (1 - F.b2) + g;
-        if (inner && 4 * horizon_to_b2 >= hp && other != 0 && 8 * abs(turn_distance) < abs(F.offset) + g + gap) {
+        Real turn_distance = F.shifted ? Real(turn_offset-g) : (inner ? Real(centre_distance-gap) : Real(centre_distance+gap));
+        const Real other = F.shifted ? Real(F.upper_turn-g) : Real(centre_distance+gap);
+        const Real horizon_to_b2 = F.shifted ? Real((g-F.b2_offset)-F.b2_correction) : Real((1-F.b2)+g);
+        if (inner && horizon_to_b2 > 0 && (F.shifted || 4 * horizon_to_b2 >= hp) &&
+            other != 0 && 8 * abs(turn_distance) < abs(F.offset) + g + gap) {
             // R(r_+) supplies the small distance to r3 when cancellation in r_+ - b2 is bounded.
             const Real p = residue(true);
             turn_distance = (p / ((1 - F.b1) + g)) * (p / horizon_to_b2) / other;
@@ -663,8 +817,10 @@ public:
         if (!(turn_distance > 0))
             throw Refusal("retained: turning point outside the allowed component");
         if (inner)
-            return leg(rs, rt, 0, Turn::upper_endpoint, turn_distance) + leg(ro, rt, 0, Turn::upper_endpoint, turn_distance);
-        return leg(rt, rs, 0, Turn::lower_endpoint, turn_distance) + leg(rt, ro, 0, Turn::lower_endpoint, turn_distance);
+            return leg(rs, rt, 0, Turn::upper_endpoint, turn_distance, turn_offset) +
+                   leg(ro, rt, 0, Turn::upper_endpoint, turn_distance, turn_offset);
+        return leg(rt, rs, 0, Turn::lower_endpoint, turn_distance, turn_offset) +
+               leg(rt, ro, 0, Turn::lower_endpoint, turn_distance, turn_offset);
     }
 };
 
@@ -673,73 +829,56 @@ public:
 // Assemble the physical radial integrals from the shared interval moments.
 template<typename Real, typename Complex>
 class IIntegralQ : public Integral<Real, Complex> {
-    template<typename Work>
-    void evaluate(const Work &a, const Work &lambda, const Work &eta, const Work &rs, const Work &ro,
-                  bool four_real, bool reflected) {
+    void evaluate(bool four_real, bool reflected, bool inner) {
         using std::abs;
         auto &data = this->data;
         auto &I = data.radial_integrals;
-        const auto round = [](const Work &x) -> Real {
-            if constexpr (std::is_same_v<Work, Real>) {
-                return x;
-            } else {
-                if (isinf(x))
-                    return x < 0 ? -std::numeric_limits<Real>::infinity() : std::numeric_limits<Real>::infinity();
-                if (isnan(x))
-                    return std::numeric_limits<Real>::quiet_NaN();
-                return Real(retained::Rational(x));
-            }
-        };
-        const retained::Evaluator<Work> ev(a, lambda, eta, four_real);
-        const auto m = four_real ? ev.four_real_moments(rs, ro, data.nu_r, reflected) : ev.moments(rs, ro);
-        const Work g = ev.gap(), approximate_k = 2 - a * lambda;
-        // A rounding in a*lambda is amplified by the divided pole moment when the numerator nearly vanishes.
-        const Work k = abs(approximate_k) < Work(1) / 4
-                     ? Work(retained::Rational(2) - retained::Rational(a) * retained::Rational(lambda)) : approximate_k;
-        const Work &I0 = m[0], &I1 = m[1], &I2 = m[2], &Ip = m[3], &Im = m[4], &Dh = m[5];
+        const Real &a = data.a, &lambda = data.lambda, &rs = data.r_s, &ro = data.r_o;
+        const retained::Evaluator<Real> ev(a, lambda, data.eta, four_real);
+        const auto m = four_real ? ev.four_real_moments(rs, ro, data.nu_r, reflected, inner) : ev.moments(rs, ro);
+        const Real g = ev.gap(), approximate_k = 2 - a * lambda;
+        // Round a small pole coefficient once before multiplying by the divided pole moment.
+        const Real k = [&] {
+            if (abs(approximate_k) >= Real(1) / 4)
+                return approximate_k;
+            if constexpr (std::is_floating_point_v<Real>)
+                return std::fma(-a, lambda, Real(2));
+            else
+                return Real(retained::Rational(2) - retained::Rational(a) * retained::Rational(lambda));
+        }();
+        const Real &I0 = m[0], &I1 = m[1], &I2 = m[2], &Ip = m[3], &Im = m[4], &Dh = m[5];
         const bool time = data.calc_t_f && !isinf(ro);
-        I[0] = round(I0);
+        I[0] = I0;
         I[2] = std::numeric_limits<Real>::quiet_NaN();
         if (four_real && g > 0 && abs(k + 2 * g) < g / 8) {
-            const Work up = ev.residue(true) * Ip / (2 * g), um = ev.residue(false) * Im / (2 * g);
-            I[1] = round(a * (up - um));
+            const Real up = ev.residue(true) * Ip / (2 * g), um = ev.residue(false) * Im / (2 * g);
+            I[1] = a * (up - um);
             if (time)
-                I[2] = round(4 * I0 + 2 * I1 + I2 + 2 * ((1 + g) * up - (1 - g) * um));
+                I[2] = 4 * I0 + 2 * I1 + I2 + 2 * ((1 + g) * up - (1 - g) * um);
         } else {
-            I[1] = round(a * ((Ip + Im) + k * Dh));
+            I[1] = a * ((Ip + Im) + k * Dh);
             if (time)
-                I[2] = round(4 * I0 + 2 * I1 + I2 + (2 + k) * (Ip + Im) + 2 * (k + 2 * g * g) * Dh);
+                I[2] = 4 * I0 + 2 * I1 + I2 + (2 + k) * (Ip + Im) + 2 * (k + 2 * g * g) * Dh;
+        }
+        if (four_real && (!data.r34_is_real || !(data.r4 > data.rp))) {
+            const auto roots = ev.exterior_roots();
+            data.r1 = roots[0];
+            data.r2 = roots[1];
+            data.r3 = roots[2];
+            data.r4 = roots[3];
+            data.r1_c = Complex(data.r1);
+            data.r2_c = Complex(data.r2);
+            data.r3_c = Complex(data.r3);
+            data.r4_c = Complex(data.r4);
+            data.r12_is_real = data.r34_is_real = true;
         }
     }
 
-    void evaluate_path(bool four_real, bool reflected) {
-        using std::abs;
-        const auto &data = this->data;
-        const Real &a = data.a, &l = data.lambda, &e = data.eta;
-        using Wide = typename HigherPrecision<Real>::Type;
-        if constexpr (!std::is_same_v<Real, Wide>) {
-            // Detect the near-horizon cluster using the small linear and quadratic coefficients of R(1+x).
-            if (four_real && 4096 * (1 - a) * (1 + a) < 1 &&
-                (reflected || std::min(data.r_s, data.r_o) < Real(9) / 8)) {
-                const Real p0 = retained::sq<Real>(1 - a) + a * (2 - l);
-                const Real quadratic = 4 + 2 * p0 - e - retained::sq<Real>(l - a);
-                if (64 * abs(p0) < 1 && abs(quadratic) < 1) {
-                    const Wide aw{retained::Rational(a)}, lw{retained::Rational(l)}, ew{retained::Rational(e)};
-                    const Wide rs{retained::Rational(data.r_s)};
-                    const Wide ro = isinf(data.r_o) ? std::numeric_limits<Wide>::infinity() : Wide(retained::Rational(data.r_o));
-                    evaluate(aw, lw, ew, rs, ro, four_real, reflected);
-                    return;
-                }
-            }
-        }
-        evaluate(a, l, e, data.r_s, data.r_o, four_real, reflected);
-    }
-
-    void calc_path(bool four_real, bool reflected) {
+    void calc_path(bool four_real, bool reflected, bool inner = false) {
         auto &data = this->data;
         const Real &a = data.a, &lambda = data.lambda;
         try {
-            evaluate_path(four_real, reflected);
+            evaluate(four_real, reflected, inner);
         } catch (const retained::Refusal &ex) {
             data.ray_status = ex.status;
         } catch (const std::exception &ex) {
@@ -759,7 +898,16 @@ public:
 
     void calc() { calc_path(false, false); }
 
-    void calc_four_real(bool reflected) { calc_path(true, reflected); }
+    void calc_four_real(bool reflected, bool inner) { calc_path(true, reflected, inner); }
+
+    void calc_four_real(bool reflected) {
+        auto &d = this->data;
+        const auto path = retained::classify_radial_path(d.a, d.lambda, d.eta, d.r_s, d.r_o, d.nu_r, d.r3, d.r4);
+        if (path.status == RayStatus::NORMAL && path.exterior_pair)
+            calc_four_real(reflected, path.inner);
+        else
+            d.ray_status = path.status == RayStatus::NORMAL ? RayStatus::R_OUT_OF_RANGE : path.status;
+    }
 };
 
 template<typename Real, typename Complex>

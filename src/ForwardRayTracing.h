@@ -278,28 +278,14 @@ private:
 
     void calcI()
     {
-        if (r34_is_real && r4 > rp)
-        {
-            const Real center = r3 + (r4 - r3) / 2;
-            const bool inner = r_s < center && r_o < center;
-            I_integral_2->calc(inner ? nu_r == Sign::POSITIVE && r_o < r_s : nu_r == Sign::NEGATIVE);
+        const auto path = retained::classify_radial_path(a, lambda, eta, r_s, r_o, nu_r, r3, r4);
+        ray_status = path.status;
+        if (path.status != RayStatus::NORMAL)
             return;
-        }
-
-        if (nu_r == Sign::NEGATIVE)
-        {
-            ray_status = RayStatus::FALLS_IN;
-            return;
-        }
-
-        // regions II and III and the boundary r3 = r4 between them: one route, whatever the rounding makes of the pair
-        if (nu_r == Sign::POSITIVE)
-        {
+        if (path.exterior_pair)
+            I_integral_q->calc_four_real(path.reflected, path.inner);
+        else
             I_integral_q->calc();
-            return;
-        }
-
-        ray_status = RayStatus::UNKOWN_ERROR;
     }
 
 public:
@@ -388,12 +374,6 @@ public:
         if (theta_s < theta_m || theta_s > theta_p)
         {
             ray_status = RayStatus::THETA_OUT_OF_RANGE;
-            return;
-        }
-
-        if (r34_is_real && r4 <= rp && (r_s < r4 || r_o < r4))
-        {
-            ray_status = RayStatus::R_OUT_OF_RANGE;
             return;
         }
 
