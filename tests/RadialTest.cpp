@@ -58,7 +58,7 @@ bool exterior(const Real &a, const Real &r) {
 // (src/IIntegralQ.h: regions II and III and their boundary r3 = r4, the witnesses of both reviews of the earlier
 // region-II fixes, region I and III controls), two rows of the earlier fixture, and the two witnesses of the review
 // of the port (a near-extremal resolvent; a source outside r_+ by less than the rounding of r_s - r_+), plus the
-// reflected region-I regression with a radial root close to the outer-horizon pole.
+// region-I regressions for a reflected horizon pole, the lower exterior component, and short and far intervals.
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
 // inputs x of (a, lambda, eta, r_s, r_o) that reach the code rounded, so kappa_i eps bounds the effect of that rounding:
@@ -68,8 +68,8 @@ bool exterior(const Real &a, const Real &r) {
 // roundings in its arguments and assembly. Counting every input instead (the qualification's 64 max(1, kappa) eps)
 // hides the loss of a stabiliser on the rows that need one, whose exact inputs make kappa eps large: dropping the W
 // subdivision multiplies the error of the binary64 snap witness by 10^6, and forming 1/r_s - 1/r_o by subtraction
-// loses every digit of the 2 -> 2 + 2^-51 row. Rows the dispatch sends to IIntegral2 (region I) count every input
-// with the same C, accounting for rounding in the individual radial roots and the endpoint primitives.
+// loses every digit of the 2 -> 2 + 2^-51 row. The region-I direct route likewise measures a local interval
+// at the precision of its represented endpoints, including where both endpoints are exactly representable.
 //
 // Refusals: a row with an endpoint at the computed r_+ ("rp") may be refused (R_OUT_OF_RANGE) or give finite values,
 // as the rounding of 1 + sqrt(1 - a^2) falls against r_+ of the represented spin, whose side the route decides
@@ -134,7 +134,6 @@ TEMPLATE_TEST_CASE("Radial integrals against quadrature", "[radial]", TEST_TYPES
         CHECK(std::string(ray_status_to_str(status)) == "NORMAL");
         if (status != RayStatus::NORMAL)
             continue;
-        const bool legendre = forward->r34_is_real && forward->r4 > forward->rp;
         const Real C = 64;
         const auto exact = [](const Real &x, const char *s) {
             return std::string(s) == "inf" || cpp_rational(x) == exact_value(s);
@@ -152,7 +151,7 @@ TEMPLATE_TEST_CASE("Radial integrals against quadrature", "[radial]", TEST_TYPES
             const Real ref = boost::lexical_cast<Real>(ray.integrals[i]);
             double kappa = 0;
             for (int j = 0; j < 5; ++j)
-                kappa += rounded[j] || legendre ? ray.kappa[i][j] : 0;
+                kappa += rounded[j] ? ray.kappa[i][j] : 0;
             const Real err = abs(I[i] - ref);
             const Real tol = C * std::max(Real(1), Real(kappa)) * eps * abs(ref);
             INFO("integral " << i << ": |error| = " << err << ", tolerance = " << tol << ", kappa = " << kappa);

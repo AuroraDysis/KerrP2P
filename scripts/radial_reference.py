@@ -4,10 +4,11 @@
 # ///
 """Reference radial integrals for tests/RadialTest.cpp, written to tests/RadialReference.h.
 
-Rows: scripts/radial_rows.tsv, the 276 physical rows of the 2026-12-02 qualification of the retained-quadratic route
-(src/IIntegralQ.h; DaidalosWiki records, .scratch/2026-12-02-kerr-p2p/astra-ii-iii/inputs.tsv, verbatim), then two
-rows of the earlier fixture and the two witnesses of the review of the port (EXTRA below). Columns: id, name, kind, three inputs, chart sign, r_s, r_o, nu (1 outward, -1 inward
-turning at r4, -2 inward with no turning point). The kinds (physical() below, as astra's input.jl):
+Rows: scripts/radial_rows.tsv, the 276 physical rows of the retained-quadratic qualification (src/IIntegralQ.h;
+DaidalosWiki records, .scratch/2026-12-02-kerr-p2p/astra-ii-iii/inputs.tsv), followed by region-I regressions.
+EXTRA adds the earlier fixtures and the two port-review witnesses. Columns: id, name, kind, three inputs, chart
+sign, r_s, r_o, nu (1 outward, -1 turning at r4, -2 capture, -3 monotone inward in Ia, 2 turning at r3).
+The kinds (physical() below, as astra's input.jl):
 
     lambda  a, lambda, eta (exact rationals or decimals)        q       a, lambda, q; eta = q^2
     gap     as q, r_s = r_+ + 2^-k                              qP      a, lambda, q, r_s, r_o rounded to P bits
@@ -19,7 +20,7 @@ I_t = int (r^2 + 2 r (r^2 + a^2 - a lambda) / Delta) / sqrt(R) dr from r_s to r_
 a lambda)^2 - Delta (eta + (lambda - a)^2), Delta = r^2 - 2 r + a^2, by Gauss-Legendre quadrature of these integrands
 (not of any closed form) on panels that double their distance to r_+ (every singularity of the integrands lies at or
 below r_+ on these rows), the tail beyond max(16, 2 r_s) of an infinite observer in u = 1/r, an inward turning ray in
-r = r4 + v^2 on both legs. Orders 96 and 144 at 260 digits must agree to 1e-110 relatively.
+r = r4 + v^2 or r = r3 - v^2 on both legs. Orders 96 and 144 at 260 digits must agree to 1e-110 relatively.
 
 kappa[i][x] = |x dI_i/dx| / |I_i| for x = a, lambda, eta, r_s, r_o: |r_s f(r_s)| and |r_o f(r_o)| for the endpoints,
 |x int df/dx dr| for the parameters, the derivative under the integral (for a turning ray, a central difference of step
@@ -141,21 +142,26 @@ def dweights(a, l, r, w, d):
             (0, -a * a / d, -2 * r * a / d), (0, 0, 0))
 
 
-def turnroot(a, l, e, rs):
-    """The simple turning point r4 below the source, by bisection on R."""
-    lo, hi = rs, rs
-    while metric(a, l, e, lo)[0] > 0:
-        lo *= mp.mpf("0.9")
-        assert lo > 1
+def turnroot(a, l, e, start, side):
+    """A simple turning point, bracketed from its allowed side."""
+    allowed = forbidden = start
+    step = mp.mpf("0.9" if side > 0 else "1.1")
+    for _ in range(256):
+        if metric(a, l, e, forbidden)[0] <= 0:
+            break
+        forbidden *= step
+        assert forbidden > 1
+    else:
+        raise ArithmeticError("could not bracket the turning point")
     for _ in range(mp.mp.prec + 6):
-        m = (lo + hi) / 2
-        if m in (lo, hi):
+        m = (allowed + forbidden) / 2
+        if m in (allowed, forbidden):
             break
         if metric(a, l, e, m)[0] > 0:
-            hi = m
+            allowed = m
         else:
-            lo = m
-    t = (hi + lo) / 2
+            forbidden = m
+    t = (allowed + forbidden) / 2
     assert abs(metric(a, l, e, t)[0]) < 128 * mp.eps * t ** 4
     return t
 
@@ -187,23 +193,25 @@ def checked_rule(n):
 def integrate(inp, nu, rule, calcder=True):
     a, l, e, s, o = inp
     hp = 1 + mp.sqrt((1 - a) * (1 + a))
-    if s == o:  # exact zeros, tolerance zero
+    inner_turn = nu == 2
+    if s == o and not inner_turn:  # exact zeros, tolerance zero
         return [mp.mpf(0)] * 3, [[mp.mpf(0)] * 5 for _ in range(3)]
-    if o < s:
+    if o < s and not inner_turn:
         v, k = integrate((a, l, e, o, s), nu, rule, calcder)
-        return [-x for x in v], [kk[:3] + [kk[4], kk[3]] for kk in k]
+        return (v if nu == -3 else [-x for x in v]), [kk[:3] + [kk[4], kk[3]] for kk in k]
     v = [mp.mpf(0)] * 3
     der = [[mp.mpf(0)] * 3 for _ in range(3)]
     xs, ws = rule
-    inf, turn = mp.isinf(o), nu == -1
-    t = turnroot(a, l, e, s) if turn else mp.mpf(0)
+    inf, turn = mp.isinf(o), nu == -1 or inner_turn
+    side = -1 if inner_turn else 1
+    t = turnroot(a, l, e, max(s, o) if inner_turn else s, side) if turn else mp.mpf(0)
     A, B = a * a - l * l - e, 2 * (e + (l - a) ** 2)
 
     def sample(r, jac, tv):
         R, gr, _, _ = metric(a, l, e, r)
-        if turn:  # R(t + v^2) / v^2 from the quartic's coefficients
-            q = tv * tv
-            fac = jac * 2 / mp.sqrt(4 * t ** 3 + 2 * A * t + B + q * (6 * t * t + A + q * (4 * t + q)))
+        if turn:  # R(t + side * v^2) / v^2 from the quartic's coefficients
+            q = side * tv * tv
+            fac = jac * 2 / mp.sqrt(side * (4 * t ** 3 + 2 * A * t + B + q * (6 * t * t + A + q * (4 * t + q))))
         else:
             assert R > 0, "inadmissible reference"
             fac = jac / mp.sqrt(R)
@@ -219,16 +227,20 @@ def integrate(inp, nu, rule, calcder=True):
                     if not (inf and i == 2):
                         der[i][j] += fac * (dw[j][i] + w[i] * b)
 
-    for low, high in (((t, s), (t, o)) if turn else ((s, o),)):
+    legs = ((s, t), (o, t)) if inner_turn else ((t, s), (t, o)) if turn else ((s, o),)
+    for low, high in legs:
         edge, stop = low, (max(mp.mpf(16), 2 * low) if inf else high)
         while edge < stop:  # panels double their distance to r_+
             en = min(stop, edge + max(edge - hp, (t - hp) / 2 if turn else mp.mpf(0)))
-            left, right = (mp.sqrt(edge - t), mp.sqrt(en - t)) if turn else (edge, en)
+            if inner_turn:
+                left, right = mp.sqrt(t - en), mp.sqrt(t - edge)
+            else:
+                left, right = (mp.sqrt(edge - t), mp.sqrt(en - t)) if turn else (edge, en)
             half = (right - left) / 2
             mid = left + half
             for x, w in zip(xs, ws):
                 q = mid + half * x
-                sample(t + q * q if turn else q, w * half, q)
+                sample(t + side * q * q if turn else q, w * half, q)
             edge = en
         if inf:
             for x, w in zip(xs, ws):
@@ -293,7 +305,7 @@ def main():
     lines = []
     for i, row, strs, v, k, delta, status in res:
         a, l, x, qg, srs, sro = strs
-        nu = "Sign::POSITIVE" if row[8] == "1" else "Sign::NEGATIVE"
+        nu = "Sign::POSITIVE" if int(row[8]) > 0 else "Sign::NEGATIVE"
         if v is None:
             vals, kap = '"nan", "nan", "nan"', "{}"
             if status == "NORMAL":

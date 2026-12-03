@@ -167,7 +167,7 @@ PYBIND11_MODULE(pykerrp2p, mod) {
     py::enum_<RayStatus>(mod, "RayStatus")
             .value("NORMAL", RayStatus::NORMAL)
             .value("FALLS_IN", RayStatus::FALLS_IN)
-            .value("CONFINED", RayStatus::CONFINED)
+            .value("CONFINED", RayStatus::CONFINED)  // legacy value retained for Python callers
             .value("R_OUT_OF_RANGE", RayStatus::R_OUT_OF_RANGE)
             .value("ETA_OUT_OF_RANGE", RayStatus::ETA_OUT_OF_RANGE)
             .value("THETA_OUT_OF_RANGE", RayStatus::THETA_OUT_OF_RANGE)

@@ -13,19 +13,20 @@
 #include <type_traits>
 #include <vector>
 
-// Radial integrals of an outward ray with no radial turning point: regions II and III of Gralla & Lupsasca 2020
-// (arXiv:1910.12881) and the boundary r3 = r4 between them, by the retained-quadratic route.
+// Direct radial intervals in regions I, II and III of Gralla & Lupsasca 2020 (arXiv:1910.12881).
 //
 // R = r^4 + A r^2 + B r + C = (r^2 + 2 c r + b) ((r - c)^2 + sigma), A = a^2 - lambda^2 - eta,
 // B = 2 (eta + (lambda - a)^2), C = -a^2 eta, from the largest zero z = 4 c^2 of the resolvent
 // f(z) = z ((A + z)^2 - 4 C) - B^2 (read as a cubic in z - 4 near the extremal family z = 4, where the uncentred
 // form cancels); b1 < 0 < b2 are the roots of the first factor. The pair r3, r4 = c +- sqrt(-sigma)
-// is never formed: sigma < 0 (region II), = 0 (the double root) and > 0 (region III) are one case, and
-// Q(u) = (1 - c u)^2 + sigma u^2 > 0 on an exterior path. In u = 1/r, P(u) = u^4 R(1/u) = L1 L2 Q with monic
-// L_i = 1 - b_i u, dr / sqrt(R) = du / sqrt(P), and the five moments have weights 1, u^-1, u^-2, u / (1 - h_+ u),
+// is formed only to locate a turning endpoint: sigma < 0 (regions I and II), = 0 (a double root) and > 0
+// (region III) use the same Carlson reduction. In u = 1/r, P(u) = u^4 R(1/u) = L1 L2 Q with
+// L_i = 1 - b_i u and Q = (1 - c u)^2 + sigma u^2. The five moments with measure |du| / sqrt(P)
+// have weights 1, u^-1, u^-2, u / (1 - h_+ u),
 // u / (1 - h_- u). Carlson's two-point theorem (DLMF 19.29.4-9) for the four linear factors 1 - b_i u, with the pair
-// written as c +- t, t^2 = -sigma, gives R_F and R_J arguments Z, m +- sqrt(v) that are polynomial in t^2, so one
-// real duplication on the symmetric data (m, v, Z) covers a real, a double and a complex-conjugate pair. A panel is
+// written as c +- t, t^2 = -sigma, gives R_F and R_J arguments Z, m +- sqrt(v) that are polynomial in t^2. In Ia
+// both pair factors have their sign flipped to make them positive, leaving their product and paired determinants
+// unchanged. One real duplication on (m, v, Z) covers a real, a double and a complex-conjugate pair. A panel is
 // admitted only with Z, m > 0, |v| < m^2 / 2 and each auxiliary R_J argument W > Z / 8, so every R_J and R_C below
 // has a positive last argument (Boost's ellint_rc and ellint_rj return a Cauchy principal value for a negative one;
 // none is passed); otherwise the panel is split at its midpoint in u. Short intervals enter as
@@ -44,7 +45,10 @@ using std::sqrt;
 
 // a path the integrals are not defined on: an endpoint at or inside r_+, or a zero of R on it
 struct Refusal : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    const RayStatus status;
+
+    explicit Refusal(const char *reason, RayStatus status_ = RayStatus::R_OUT_OF_RANGE)
+        : std::runtime_error(reason), status(status_) {}
 };
 
 // m + g d in the algebra g^2 = w: a function f evaluated on h = 1 + g gives f(1 + g) = M + g D and f(1 - g) = M - g D,
@@ -315,6 +319,8 @@ Moments<Real> operator+(const Moments<Real> &x, const Moments<Real> &y) {
 
 template<typename Real>
 class Evaluator {
+    enum class Turn { none, lower_endpoint, upper_endpoint };
+
     const Real a, l, e, g, hp, hm, M, tol, eps;
     const Factors<Real> F;
     const Real D1, D2;
@@ -340,6 +346,19 @@ class Evaluator {
     Real cgap(const Real &r) const {
         using std::abs;
         return abs(F.offset) < Real(1) / 4 ? Real((r - 1) - F.offset) : Real(r - F.c);
+    }
+
+    Real quadratic(const Real &r, const Real &offset, bool close_turn) const {
+        const Real q = offset * offset + F.sigma;
+        if (!close_turn && (F.sigma >= 0 || abs(q) * 16 > offset * offset - F.sigma))
+            return q;
+        // Recover the small factor and its sign from the potential at the represented radius.
+        using boost::multiprecision::cpp_rational;
+        const cpp_rational rr(r), ar(a), lr(l), er(e), d = rr - 1;
+        const cpp_rational p = rr * rr + ar * ar - ar * lr;
+        const cpp_rational k = er + sq<cpp_rational>(lr - ar);
+        const cpp_rational R = p * p - (d * d - (1 - ar) * (1 + ar)) * k;
+        return Real(R) / ((r - F.b1) * (r - F.b2));
     }
 
     // the pole moment by the series of the weighted density on [mid - half, mid + half] in u (when K_15 - I_0 cancels)
@@ -436,7 +455,7 @@ class Evaluator {
         throw std::runtime_error("retained: far series");
     }
 
-    Moments<Real> leg(const Real &rs, const Real &ro, int depth) const {
+    Moments<Real> leg(const Real &rs, const Real &ro, int depth, Turn turn = Turn::none) const {
         using std::abs;
         using std::max;
         using std::min;
@@ -448,21 +467,32 @@ class Evaluator {
             return far(rs, ro);
         }
         const Real b1 = F.b1, b2 = F.b2, c = F.c, sigma = F.sigma;
-        const Real qs = sq(cgap(rs)) + sigma;
-        if (!(rs > b2 && qs > 0 && (sigma > 0 || rs >= c || (ro <= c && sq(cgap(ro)) + sigma > 0))))
+        const Real cs = cgap(rs), co = cgap(ro);
+        if (!(rs > b2 && (sigma > 0 || (cs >= 0 && co >= 0) || (cs <= 0 && co <= 0))))
             throw Refusal("retained: R <= 0 on the path");
-        if (rs == ro)
-            return {};
         if (!isinf(ro) && ro > max(65536 * rs, 64 * M)) {
             // keep the Carlson edge below a split at 32 M; the far expansion carries the logarithm beyond
             const Real mid = 32 * M;
-            return leg(rs, mid, depth + 1) + far(mid, ro);
+            return leg(rs, mid, depth + 1, turn) + far(mid, ro);
         }
-        const Real x = 1 / rs, y = isinf(ro) ? Real(0) : 1 / ro, du = isinf(ro) ? x : ((ro - rs) / ro) / rs;
+        Real width = ro - rs;
+        const bool close_turn = turn != Turn::none && width <= rs / 8;
+        const Real qs = turn == Turn::lower_endpoint ? Real(0) : quadratic(rs, cs, close_turn);
+        const Real qo = isinf(ro) ? Real(1) : turn == Turn::upper_endpoint ? Real(0) : quadratic(ro, co, close_turn);
+        if (!(qs >= 0 && qo >= 0 && (sigma < 0 || (qs > 0 && qo > 0))))
+            throw Refusal("retained: R <= 0 on the path");
+        if (close_turn) {
+            // Divide Q by the distance to the other root to recover the width to the tagged turn.
+            const Real gap = sqrt(-sigma);
+            width = turn == Turn::lower_endpoint ? Real(qo / (co + gap)) : Real(qs / (gap - cs));
+        }
+        if (width == 0)
+            return {};
+        const Real x = 1 / rs, y = isinf(ro) ? Real(0) : 1 / ro, du = isinf(ro) ? x : (width / ro) / rs;
         auto rootfac = [&](const Real &q, const Real &r) { return isinf(r) ? Real(1) : (r - q) / r; };
         const Real x1 = sqrt(rootfac(b1, rs)), x2 = sqrt(rootfac(b2, rs));
         const Real y1 = sqrt(rootfac(b1, ro)), y2 = sqrt(rootfac(b2, ro));
-        const Real qx = sqrt(qs) / rs, qo = isinf(ro) ? Real(1) : sq(cgap(ro)) + sigma;
+        const Real qx = sqrt(qs) / rs;
         const Real qy = isinf(ro) ? Real(1) : sqrt(qo) / ro;
         const Real U = x1 * x2 * qy + y1 * y2 * qx, z = U * U;
         const Real du2 = du * du;
@@ -479,7 +509,8 @@ class Evaluator {
             const Real mid = isinf(ro) ? 2 * rs : rs / (Real(1) / 2 + (rs / ro) / 2);
             if (!(rs < mid && mid < ro))
                 throw std::runtime_error("retained: no interior split");
-            return leg(rs, mid, depth + 1) + leg(mid, ro, depth + 1);
+            return leg(rs, mid, depth + 1, turn == Turn::lower_endpoint ? turn : Turn::none) +
+                   leg(mid, ro, depth + 1, turn == Turn::upper_endpoint ? turn : Turn::none);
         }
         const Real J = 2 * du * symmetric(m, v, z, z, tol, false);
         // K_i5 = int L_i / L_5 du / sqrt(P) for the fifth factor L_5 with values fx, fy at the ends, d5 = d_i5
@@ -525,7 +556,7 @@ class Evaluator {
         // behind it needs a quartic without a cubic term, as Kerr's R is (r^4 + A r^2 + B r + C)
         const Real fs = sqrt(qs * (rs - b2) / (rs - b1)), fo = sqrt(qo * (ro - b2) / (ro - b1));
         const Real h1 = (b1 - b2) * D1;
-        const Real edge = (ro - rs) * ((ro + rs + 2 * b1) - h1 / ((ro - b1) * (rs - b1))) / (fo + fs);
+        const Real edge = width * ((ro + rs + 2 * b1) - h1 / ((ro - b1) * (rs - b1))) / (fo + fs);
         const Real j2 = edge + b1 * b1 * J + D1 * (k21 - J) / 2;
         return {J, j1, j2, ip, im, dh};
     }
@@ -553,25 +584,43 @@ public:
         }
         return leg(rs, ro, 0);
     }
+
+    Moments<Real> four_real_moments(const Real &rs, const Real &ro, Sign direction, bool reflected) const {
+        const bool inner = cgap(rs) < 0 && cgap(ro) < 0;
+        if (!reflected && !inner)
+            return moments(rs, ro);
+        if (!(dist(rs, true) > 0 && dist(ro, true) > 0))
+            throw Refusal("retained: endpoint not outside r_+");
+        if (inner && direction == Sign::NEGATIVE && ro > rs)
+            throw Refusal("retained: inward ray cannot return through Ia", RayStatus::FALLS_IN);
+        if (!reflected)
+            return leg(std::min(rs, ro), std::max(rs, ro), 0);
+        if (!(F.sigma < 0))
+            throw Refusal("retained: no simple turning point");
+        const Real gap = sqrt(-F.sigma), offset = inner ? -gap : gap;
+        const Real rt = abs(F.offset) < Real(1) / 4 ? Real(1 + (F.offset + offset)) : Real(F.c + offset);
+        if (!(dist(rt, true) > 0))
+            throw Refusal("retained: turning point outside the allowed component");
+        if (inner)
+            return leg(rs, rt, 0, Turn::upper_endpoint) + leg(ro, rt, 0, Turn::upper_endpoint);
+        return leg(rt, rs, 0, Turn::lower_endpoint) + leg(rt, ro, 0, Turn::lower_endpoint);
+    }
 };
 
 }  // namespace retained
 
-// outward ray without a radial turning point: regions II and III and their boundary r3 = r4 (see namespace retained)
+// Assemble the physical radial integrals from the shared interval moments.
 template<typename Real, typename Complex>
 class IIntegralQ : public Integral<Real, Complex> {
-public:
-    explicit IIntegralQ(ForwardRayTracing<Real, Complex> &data_)
-        : Integral<Real, Complex>(data_, TypeName<IIntegralQ<Real, Complex>>::Get()) {}
-
-    void calc() {
+    void calc_path(bool four_real, bool reflected) {
         auto &data = this->data;
         auto &I = data.radial_integrals;
         const Real &a = data.a, &lambda = data.lambda;
         try {
             const retained::Evaluator<Real> ev(a, lambda, data.eta);
             // the outer-horizon test comes before the factorisation and the zero-length check
-            const auto m = ev.moments(data.r_s, data.r_o);
+            const auto m = four_real ? ev.four_real_moments(data.r_s, data.r_o, data.nu_r, reflected)
+                                     : ev.moments(data.r_s, data.r_o);
             const Real g = ev.gap(), k = 2 - a * lambda;
             const Real &I0 = m[0], &I1 = m[1], &I2 = m[2], &Ip = m[3], &Im = m[4], &Dh = m[5];
             // I_phi = 2 a / (r_+ - r_-) [(r_+ - a lambda / 2) I_+ - (r_- - a lambda / 2) I_-] with r_+- = 1 +- g
@@ -581,8 +630,8 @@ public:
                 I[2] = 4 * I0 + 2 * I1 + I2 + (2 + k) * (Ip + Im) + 2 * (k + 2 * g * g) * Dh;
             else
                 I[2] = std::numeric_limits<Real>::quiet_NaN();
-        } catch (const retained::Refusal &) {
-            data.ray_status = RayStatus::R_OUT_OF_RANGE;
+        } catch (const retained::Refusal &ex) {
+            data.ray_status = ex.status;
         } catch (const std::exception &ex) {
             fmt::println(std::cerr, "[{}] a = {}, r_s = {}, r_o = {}, lambda = {}, eta = {}: {}", this->child_class_name,
                          a, data.r_s, data.r_o, lambda, data.eta, ex.what());
@@ -592,6 +641,14 @@ public:
         fmt::println("IQ: {}, {}, {}", I[0], I[1], I[2]);
 #endif
     }
+
+public:
+    explicit IIntegralQ(ForwardRayTracing<Real, Complex> &data_)
+        : Integral<Real, Complex>(data_, TypeName<IIntegralQ<Real, Complex>>::Get()) {}
+
+    void calc() { calc_path(false, false); }
+
+    void calc_four_real(bool reflected) { calc_path(true, reflected); }
 };
 
 template<typename Real, typename Complex>

@@ -278,35 +278,22 @@ private:
 
     void calcI()
     {
-        bool radial_turning = r34_is_real && r4 > rp;
-
-        // if there is a radial turning point (i.e. r4 is a real number)
-        if (radial_turning && r_s <= r4)
+        if (r34_is_real && r4 > rp)
         {
-            ray_status = RayStatus::CONFINED;
+            const Real center = r3 + (r4 - r3) / 2;
+            const bool inner = r_s < center && r_o < center;
+            I_integral_2->calc(inner ? nu_r == Sign::POSITIVE && r_o < r_s : nu_r == Sign::NEGATIVE);
             return;
         }
 
-        if (radial_turning && r_s > r4 && nu_r == Sign::POSITIVE)
-        {
-            I_integral_2->calc(false);
-            return;
-        }
-
-        if (radial_turning && r_s > r4 && nu_r == Sign::NEGATIVE)
-        {
-            I_integral_2->calc(true);
-            return;
-        }
-
-        if (!radial_turning && nu_r == Sign::NEGATIVE)
+        if (nu_r == Sign::NEGATIVE)
         {
             ray_status = RayStatus::FALLS_IN;
             return;
         }
 
         // regions II and III and the boundary r3 = r4 between them: one route, whatever the rounding makes of the pair
-        if (!radial_turning && nu_r == Sign::POSITIVE)
+        if (nu_r == Sign::POSITIVE)
         {
             I_integral_q->calc();
             return;
@@ -404,7 +391,7 @@ public:
             return;
         }
 
-        if (r34_is_real && (r_s < r4 || r_o < r4))
+        if (r34_is_real && r4 <= rp && (r_s < r4 || r_o < r4))
         {
             ray_status = RayStatus::R_OUT_OF_RANGE;
             return;
