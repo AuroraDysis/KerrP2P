@@ -4,10 +4,11 @@
 # ///
 """Reference radial integrals for tests/RadialTest.cpp, written to tests/RadialReference.h.
 
-Rows: scripts/radial_rows.tsv, the 276 physical rows of the retained-quadratic qualification (src/IIntegralQ.h;
-DaidalosWiki records, .scratch/2026-12-02-kerr-p2p/astra-ii-iii/inputs.tsv), followed by region-I regressions.
+Rows: scripts/radial_rows.tsv, the retained-quadratic qualification (src/IIntegralQ.h;
+DaidalosWiki records, .scratch/2026-12-02-kerr-p2p/astra-ii-iii/inputs.tsv), followed by radial regressions.
 EXTRA adds the earlier fixtures and the two port-review witnesses. Columns: id, name, kind, three inputs, chart
 sign, r_s, r_o, nu (1 outward, -1 turning at r4, -2 capture, -3 monotone inward in Ia, 2 turning at r3).
+For nu = ±4 the chart sign column gives a radius witnessing a forbidden interval.
 The kinds (physical() below, as astra's input.jl):
 
     lambda  a, lambda, eta (exact rationals or decimals)        q       a, lambda, q; eta = q^2
@@ -275,10 +276,12 @@ def integrate(inp, nu, rule, calcder=True, refinement=1):
             xp, xm = list(inp), list(inp)
             xp[j] *= 1 + h
             xm[j] *= 1 - h
-            vp, _ = integrate(tuple(xp), nu, rule, False, refinement)
+            # At extremal spin the derivative is taken from inside the physical domain.
+            one_sided = j == 0 and abs(a) == 1
+            vp = v if one_sided else integrate(tuple(xp), nu, rule, False, refinement)[0]
             vm, _ = integrate(tuple(xm), nu, rule, False, refinement)
             for i in range(3):
-                der[i][j] = (vp[i] - vm[i]) / (2 * h * inp[j])
+                der[i][j] = (vp[i] - vm[i]) / ((1 if one_sided else 2) * h * inp[j])
     k = [[mp.mpf(0)] * 5 for _ in range(3)]
     if calcder:
         for i in range(3):
@@ -307,6 +310,11 @@ def reference(job):
     a, _, _, rs, ro = inp
     h = 1 + mp.sqrt((1 - a) * (1 + a))
     status = "NORMAL"
+    if abs(nu) == 4:
+        r = number(row[5])
+        assert min(rs, ro) < r < max(rs, ro) and metric(*inp[:3], r)[0] < 0, row[0]
+        return i, row, strs, None, None, None, "R_OUT_OF_RANGE"
+
     if nu == -2:
         status = "FALLS_IN"
     if row[6] == "rp" or row[7] == "rp" or (nu != -2 and forbidden(inp)) or rs <= h or ro <= h:

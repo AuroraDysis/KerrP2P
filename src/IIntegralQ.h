@@ -8,6 +8,7 @@
 #include <boost/math/special_functions/cbrt.hpp>
 #include <boost/math/special_functions/ellint_rc.hpp>
 #include <boost/math/special_functions/log1p.hpp>
+#include <boost/multiprecision/cpp_bin_float.hpp>
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include <limits>
@@ -39,7 +40,7 @@
 // sqrt((1 - a)(1 + a)) cancel, come from an exactly formed numerator), and the edge of I_2 as a quotient.
 // At a close inner turn, R(r_+) resolves the outer pole distance when the gap to b2 is well resolved. A small outer pole residue
 // uses the difference of squares of 2 - a lambda and 2g in the azimuth and time assembly.
-// The shifted factorisation retains the offsets of the positive lower root and both turns from r=1.
+// The shifted factorisation retains the offset of the positive lower root and, for a real pair, both turns from r=1.
 // Where (I_+ - I_-) / (r_+ - r_-) cancels it is carried as a divided difference (Secant below); where
 // K_15 - I_0 cancels, the pole moment is a local series; a distant source uses the convergent expansion about
 // u = 0. Derivation and qualification: the astra research run of 2026-12-02 (DaidalosWiki records,
@@ -322,7 +323,7 @@ public:
         const auto [b2_shift, b2_low] = root(Real(-1)/2, bracket_hi);
         const Rational x1 = Rational(b1_shift) + Rational(b1_low);
         const Rational x2 = Rational(b2_shift) + Rational(b2_low);
-        // Backward division from the small coefficients preserves the cubic's linear and quadratic terms.
+        // Deflate from the constant term to retain the small coefficients near r = 1.
         const Rational t0 = -exact[0]/x1;
         const Rational t1 = (t0 - exact[1])/x1;
         const Rational t2 = (t1 - exact[2])/x1;
@@ -347,68 +348,98 @@ public:
     }
 };
 
-// Polish the rounded root seeds in twofold arithmetic before deflating R(1+x).
-// If the correction loses more than 30 bits, use exact arithmetic for that step.
-inline bool shifted_double(double a, double l, double e, double b1, double b2, bool exterior_pair, Factors<double> &result) {
-    constexpr double eps = std::numeric_limits<double>::epsilon(), cancellation = 0x1p-30;
+template<typename Real>
+struct ShiftedArithmetic {
+    using Wide = boost::multiprecision::number<
+        boost::multiprecision::cpp_bin_float<2*std::numeric_limits<Real>::digits, boost::multiprecision::digit_base_2>,
+        boost::multiprecision::et_off>;
+
+    static Real head(const Wide &x) { return Real(x); }
+    static Real tail(const Wide &x) { return Real(x-Wide(head(x))); }
+};
+
+template<>
+struct ShiftedArithmetic<double> {
+    using Wide = Twofold;
+
+    static double head(const Wide &x) { return x.hi; }
+    static double tail(const Wide &x) { return x.lo; }
+};
+
+// Polish the rounded root seeds at twice the working precision before deflating R(1+x).
+// Use an exact centre residual if its wide evaluation cancels, or reject an unresolved polish.
+template<typename Real>
+bool shifted_polish(Real a, Real l, const Real &e, const Real &b1, const Real &b2, bool exterior_pair, Factors<Real> &result) {
+    using Arithmetic = ShiftedArithmetic<Real>;
+    using Wide = typename Arithmetic::Wide;
+    const auto head = Arithmetic::head;
+    const auto tail = Arithmetic::tail;
+    using std::ldexp;
+    const Real eps = std::numeric_limits<Real>::epsilon();
+    // Scale the binary64 guard to preserve the same fraction of the extra bits.
+    const Real cancellation = ldexp(Real(1), -(30 * std::numeric_limits<Real>::digits / 53));
     // The simultaneous reversal keeps (1-a)^2 small without cancellation.
     if (a < 0) {
         a = -a;
         l = -l;
     }
-    const Twofold A(a), L(l), ma = 1-A, g2 = ma*(1+A), al = L-A;
-    const Twofold p = ma*ma+A*(2-L), k = e+al*al;
-    const Twofold c0 = p*p+g2*k, c1 = 4*p, c2 = 4+2*p-k;
-    const auto value = [&](Twofold x) { return (((x+4)*x+c2)*x+c1)*x+c0; };
-    const auto polish = [&](Twofold x, double lo, double hi, Twofold &out) {
+    const Wide A(a), L(l), ma = 1-A, g2 = ma*(1+A), al = L-A;
+    const Wide p = ma*ma+A*(2-L), k = Wide(e)+al*al;
+    const Wide c0 = p*p+g2*k, c1 = 4*p, c2 = 4+2*p-k;
+    const Real c0h = head(c0), c1h = head(c1), c2h = head(c2);
+    const auto value = [&](Wide x) { return (((x+4)*x+c2)*x+c1)*x+c0; };
+    const auto polish = [&](Wide x, const Real &lo, const Real &hi, Wide &out) {
         for (int i = 0; i < 3; ++i) {
-            if (!(lo < x.hi && x.hi < hi))
+            const Real xh = head(x);
+            if (!(lo < xh && xh < hi))
                 return false;
-            const Twofold slope = ((4*x+12)*x+2*c2)*x+c1;
-            const double ax = abs(x.hi);
-            const double bound = ((4*ax+12)*ax+2*abs(c2.hi))*ax+abs(c1.hi);
-            if (!(abs(slope.hi) > cancellation*bound))
+            const Wide slope = ((4*x+12)*x+2*c2)*x+c1;
+            const Real ax = abs(xh);
+            const Real bound = ((4*ax+12)*ax+2*abs(head(c2)))*ax+abs(head(c1));
+            if (!(abs(head(slope)) > cancellation*bound))
                 return false;
-            const Twofold dx = value(x)/slope;
+            const Wide dx = value(x)/slope;
             x = x-dx;
-            if (abs(dx.hi) <= eps*abs(x.hi)/2) {
+            if (abs(head(dx)) <= eps*abs(head(x))/2) {
                 out = x;
-                return lo < x.hi && x.hi < hi;
+                return lo < head(x) && head(x) < hi;
             }
         }
         return false;
     };
-    Twofold x1(0), x2(0);
-    if (!polish(Twofold(b1)-1, -6-abs(c0.hi)-abs(c1.hi)-abs(c2.hi), -1, x1) ||
-        !polish(Twofold(b2)-1, -.5, 0, x2))
+    Wide x1(0), x2(0);
+    if (!polish(Wide(b1)-1, Real(-6-abs(c0h)-abs(c1h)-abs(c2h)), -1, x1) ||
+        !polish(Wide(b2)-1, -.5, 0, x2))
         return false;
-    const Twofold t0 = -c0/x1, t1 = (t0-c1)/x1, t2 = (t1-c2)/x1;
-    const Twofold centre = -(t2+x2)*.5, q0 = -t0/x2;
-    const Twofold f = centre*(2+centre)+p, delta = centre*centre-g2;
-    const Twofold numerator = f*f-delta*k;
-    const double cabs = abs(centre.hi), pbound = cabs*(2+cabs)+abs(p.hi);
-    const double bound = pbound*pbound+(centre.hi*centre.hi+g2.hi)*k.hi;
-    if (!(abs(centre.hi) > cancellation*(abs(t2.hi)+abs(x2.hi))))
+    const Wide t0 = -c0/x1, t1 = (t0-c1)/x1, t2 = (t1-c2)/x1;
+    const Wide centre = -(t2+x2)*.5, q0 = -t0/x2;
+    const Wide f = centre*(2+centre)+p, delta = centre*centre-g2;
+    const Wide numerator = f*f-delta*k;
+    const Real off = head(centre), cabs = abs(off), pbound = cabs*(2+cabs)+abs(head(p));
+    const Real bound = pbound*pbound+(off*off+head(g2))*head(k);
+    if (!(cabs > cancellation*(abs(head(t2))+abs(head(x2)))))
         return false;
-    const Twofold h = (centre-x1)*(centre-x2);
-    double sigma;
-    if (abs(numerator.hi) > cancellation*bound) {
-        sigma = (numerator/h).hi;
+    const Wide h = (centre-x1)*(centre-x2);
+    const Real correction = tail(centre);
+    Real sigma;
+    if (abs(head(numerator)) > cancellation*bound) {
+        sigma = head(numerator/h);
     } else {
-        const Rational cr = 1+Rational(centre.hi)+Rational(centre.lo);
-        sigma = double(potential(cr, Rational(a), Rational(l), Rational(e)))/h.hi;
+        const Rational cr = 1+Rational(off)+Rational(correction);
+        sigma = Real(potential(cr, Rational(a), Rational(l), Rational(e)))/head(h);
     }
-    if (!(std::isfinite(sigma) && (!exterior_pair || sigma < 0)))
+    if (!(boost::math::isfinite(sigma) && (!exterior_pair || sigma < 0)))
         return false;
-    const auto [lower, upper] = shifted_turns(centre.hi, centre.lo, q0.hi, sigma);
-    const double h0 = (x1*x2).hi, h1 = -(x1+x2).hi, q1 = -2*centre.hi;
-    if (!(abs(h0*q0.hi-c0.hi) <= 64*eps*abs(h0*q0.hi) &&
-          abs((h1*q0.hi+h0*q1)-c1.hi) <= 64*eps*(abs(h1*q0.hi)+abs(h0*q1)) &&
-          abs((h0+h1*q1+q0.hi)-c2.hi) <= 64*eps*(abs(h0)+abs(h1*q1)+abs(q0.hi)) &&
+    const Real q0h = head(q0);
+    const auto [lower, upper] = shifted_turns(off, correction, q0h, sigma);
+    const Real h0 = head(x1*x2), h1 = -head(x1+x2), q1 = -2*off;
+    if (!(abs(h0*q0h-c0h) <= 64*eps*abs(h0*q0h) &&
+          abs((h1*q0h+h0*q1)-c1h) <= 64*eps*(abs(h1*q0h)+abs(h0*q1)) &&
+          abs((h0+h1*q1+q0h)-c2h) <= 64*eps*(abs(h0)+abs(h1*q1)+abs(q0h)) &&
           abs((h1+q1)-4) <= 64*eps*(abs(h1)+abs(q1))))
         return false;
-    result = {(1+x1).hi, (1+x2).hi, (1+centre).hi, sigma, centre.hi, centre.lo,
-              x2.hi, x2.lo, lower, upper, true};
+    result = {head(1+x1), head(1+x2), head(1+centre), sigma, off, correction,
+              head(x2), tail(x2), lower, upper, true};
     return true;
 }
 
@@ -430,11 +461,9 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_rea
         const Real aa = a*a, p_half = Real(1)/4 + aa - a*l;
         const Real r_half = p_half*p_half - (aa-Real(3)/4)*(e+sq<Real>(l-a));
         if (r_half < 0) {
-            if constexpr (std::is_same_v<Real,double>) {
-                Factors<double> result{};
-                if (shifted_double(a,l,e,b1_seed,b2_seed,four_real,result))
-                    return result;
-            }
+            Factors<Real> result{};
+            if (shifted_polish(a,l,e,b1_seed,b2_seed,four_real,result))
+                return result;
             const ShiftedQuartic<Real> p(a,l,e);
             // Without exterior turns, R(1)>0 can close the lower-root bracket below the horizon.
             const Real bracket_hi = four_real ? Real(sqrt((1-a)*(1+a))) : Real(0);
@@ -714,6 +743,13 @@ class Evaluator {
             if (rs == ro)
                 return {};
             return far(rs, ro);
+        }
+        if (F.shifted && !four_real && rs - 1 <= 2 * g && abs(2 - a * l) > 8 * g) {
+            // Inside this cut, (I_+ + I_-)/(I_+ - I_-) is bounded by (r_o - 1)/g.
+            // Beyond it, the secant starts with a resolved outer-pole distance.
+            const Real split = 1 + 4 * g;
+            if (rs < split && split < ro)
+                return leg(rs, split, depth + 1) + leg(split, ro, depth + 1);
         }
         const Real b1 = F.b1, b2 = F.b2, c = F.c, sigma = F.sigma;
         const Real cs = cgap(rs), co = cgap(ro);

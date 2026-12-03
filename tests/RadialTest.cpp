@@ -54,7 +54,7 @@ bool exterior(const Real &a, const Real &r) {
 }
 
 // Radial integrals (I_r, I_phi, I_t) of Kerr null rays against Gauss-Legendre references written by
-// scripts/radial_reference.py: the 276 physical rows of the qualification of the retained-quadratic route
+// scripts/radial_reference.py: the original qualification of the retained-quadratic route
 // (src/IIntegralQ.h: regions II and III and their boundary r3 = r4, the witnesses of both reviews of the earlier
 // region-II fixes, region I and III controls), two rows of the earlier fixture, and the two witnesses of the review
 // of the port (a near-extremal resolvent; a source outside r_+ by less than the rounding of r_s - r_+), plus the
@@ -66,6 +66,8 @@ bool exterior(const Real &a, const Real &r) {
 // The two extremal-horizon rows check paths outside a shared horizon and potential root.
 // The X1182 and S356 rows exercise the lower-turn product and the exact endpoint sign.
 // The two II/III triple-root rows exercise shifted factors and the divided horizon poles.
+// The S301, F0, F176, F275 and Y886 rows exercise the shifted polish and the certified radial decisions.
+// The B409, B559 and F321 rows cover the split horizon-pole evaluation, and Z4110 covers the region-II turn product.
 
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
