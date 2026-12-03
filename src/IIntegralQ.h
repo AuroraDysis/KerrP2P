@@ -36,6 +36,7 @@
 // sqrt((1 - a)(1 + a)) cancel, come from an exactly formed numerator), and the edge of I_2 as a quotient.
 // At a close inner turn with a separated b2, R(r_+) resolves the outer pole distance. A small outer pole residue
 // uses the difference of squares of 2 - a lambda and 2g in the azimuth and time assembly.
+// The cluster near the extremal triple root uses the next working precision in the same interval evaluation.
 // Where (I_+ - I_-) / (r_+ - r_-) cancels it is carried as a divided difference (Secant below); where
 // K_15 - I_0 cancels, the pole moment is a local series; a distant source uses the convergent expansion about
 // u = 0. Derivation and qualification: the astra research run of 2026-12-02 (DaidalosWiki records,
@@ -672,32 +673,73 @@ public:
 // Assemble the physical radial integrals from the shared interval moments.
 template<typename Real, typename Complex>
 class IIntegralQ : public Integral<Real, Complex> {
-    void calc_path(bool four_real, bool reflected) {
+    template<typename Work>
+    void evaluate(const Work &a, const Work &lambda, const Work &eta, const Work &rs, const Work &ro,
+                  bool four_real, bool reflected) {
         using std::abs;
         auto &data = this->data;
         auto &I = data.radial_integrals;
+        const auto round = [](const Work &x) -> Real {
+            if constexpr (std::is_same_v<Work, Real>) {
+                return x;
+            } else {
+                if (isinf(x))
+                    return x < 0 ? -std::numeric_limits<Real>::infinity() : std::numeric_limits<Real>::infinity();
+                if (isnan(x))
+                    return std::numeric_limits<Real>::quiet_NaN();
+                return Real(retained::Rational(x));
+            }
+        };
+        const retained::Evaluator<Work> ev(a, lambda, eta, four_real);
+        const auto m = four_real ? ev.four_real_moments(rs, ro, data.nu_r, reflected) : ev.moments(rs, ro);
+        const Work g = ev.gap(), approximate_k = 2 - a * lambda;
+        // A rounding in a*lambda is amplified by the divided pole moment when the numerator nearly vanishes.
+        const Work k = abs(approximate_k) < Work(1) / 4
+                     ? Work(retained::Rational(2) - retained::Rational(a) * retained::Rational(lambda)) : approximate_k;
+        const Work &I0 = m[0], &I1 = m[1], &I2 = m[2], &Ip = m[3], &Im = m[4], &Dh = m[5];
+        const bool time = data.calc_t_f && !isinf(ro);
+        I[0] = round(I0);
+        I[2] = std::numeric_limits<Real>::quiet_NaN();
+        if (four_real && g > 0 && abs(k + 2 * g) < g / 8) {
+            const Work up = ev.residue(true) * Ip / (2 * g), um = ev.residue(false) * Im / (2 * g);
+            I[1] = round(a * (up - um));
+            if (time)
+                I[2] = round(4 * I0 + 2 * I1 + I2 + 2 * ((1 + g) * up - (1 - g) * um));
+        } else {
+            I[1] = round(a * ((Ip + Im) + k * Dh));
+            if (time)
+                I[2] = round(4 * I0 + 2 * I1 + I2 + (2 + k) * (Ip + Im) + 2 * (k + 2 * g * g) * Dh);
+        }
+    }
+
+    void evaluate_path(bool four_real, bool reflected) {
+        using std::abs;
+        const auto &data = this->data;
+        const Real &a = data.a, &l = data.lambda, &e = data.eta;
+        using Wide = typename HigherPrecision<Real>::Type;
+        if constexpr (!std::is_same_v<Real, Wide>) {
+            // Detect the near-horizon cluster using the small linear and quadratic coefficients of R(1+x).
+            if (four_real && 4096 * (1 - a) * (1 + a) < 1 &&
+                (reflected || std::min(data.r_s, data.r_o) < Real(9) / 8)) {
+                const Real p0 = retained::sq<Real>(1 - a) + a * (2 - l);
+                const Real quadratic = 4 + 2 * p0 - e - retained::sq<Real>(l - a);
+                if (64 * abs(p0) < 1 && abs(quadratic) < 1) {
+                    const Wide aw{retained::Rational(a)}, lw{retained::Rational(l)}, ew{retained::Rational(e)};
+                    const Wide rs{retained::Rational(data.r_s)};
+                    const Wide ro = isinf(data.r_o) ? std::numeric_limits<Wide>::infinity() : Wide(retained::Rational(data.r_o));
+                    evaluate(aw, lw, ew, rs, ro, four_real, reflected);
+                    return;
+                }
+            }
+        }
+        evaluate(a, l, e, data.r_s, data.r_o, four_real, reflected);
+    }
+
+    void calc_path(bool four_real, bool reflected) {
+        auto &data = this->data;
         const Real &a = data.a, &lambda = data.lambda;
         try {
-            const retained::Evaluator<Real> ev(a, lambda, data.eta, four_real);
-            // the outer-horizon test comes before the factorisation and the zero-length check
-            const auto m = four_real ? ev.four_real_moments(data.r_s, data.r_o, data.nu_r, reflected)
-                                     : ev.moments(data.r_s, data.r_o);
-            const Real g = ev.gap(), k = 2 - a * lambda;
-            const Real &I0 = m[0], &I1 = m[1], &I2 = m[2], &Ip = m[3], &Im = m[4], &Dh = m[5];
-            // I_phi = 2 a / (r_+ - r_-) [(r_+ - a lambda / 2) I_+ - (r_- - a lambda / 2) I_-] with r_+- = 1 +- g
-            I[0] = I0;
-            const bool time = data.calc_t_f && !isinf(data.r_o);
-            I[2] = std::numeric_limits<Real>::quiet_NaN();
-            if (four_real && g > 0 && abs(k + 2 * g) < g / 8) {
-                const Real up = ev.residue(true) * Ip / (2 * g), um = ev.residue(false) * Im / (2 * g);
-                I[1] = a * (up - um);
-                if (time)
-                    I[2] = 4 * I0 + 2 * I1 + I2 + 2 * ((1 + g) * up - (1 - g) * um);
-            } else {
-                I[1] = a * ((Ip + Im) + k * Dh);
-                if (time)
-                    I[2] = 4 * I0 + 2 * I1 + I2 + (2 + k) * (Ip + Im) + 2 * (k + 2 * g * g) * Dh;
-            }
+            evaluate_path(four_real, reflected);
         } catch (const retained::Refusal &ex) {
             data.ray_status = ex.status;
         } catch (const std::exception &ex) {
@@ -706,6 +748,7 @@ class IIntegralQ : public Integral<Real, Complex> {
             data.ray_status = RayStatus::INTERNAL_ERROR;
         }
 #ifdef PRINT_DEBUG
+        const auto &I = data.radial_integrals;
         fmt::println("IQ: {}, {}, {}", I[0], I[1], I[2]);
 #endif
     }
