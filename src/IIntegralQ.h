@@ -29,8 +29,9 @@
 // u / (1 - h_- u). Carlson's two-point theorem (DLMF 19.29.4-9) for the four linear factors 1 - b_i u, with the pair
 // written as c +- t, t^2 = -sigma, gives R_F and R_J arguments Z, m +- sqrt(v) with v polynomial in t^2. In Ia
 // both pair factors have their sign flipped to make them positive, leaving their product and paired determinants
-// unchanged. A small real-pair m uses the positive linear factors with (2 t, 0) at a tagged turn. Near a double
-// root, the resolvent route corrects the centre with an exact residual. The shifted route instead deflates
+// unchanged. A small real-pair m uses positive linear factors with (2 t, 0) at a tagged turn. For a conjugate
+// pair the small mean uses the conjugate products, rationalizing their sum for S < 0. Near a double root, the resolvent
+// route uses exact residuals for both the centre and the signed separation. The shifted route instead deflates
 // R(1+x) by the first real pair and evaluates the potential at the resulting centre, also for regions II and III.
 // One real duplication on (m, v, Z) covers a real, a double and a complex-conjugate pair. A panel is
 // admitted only with Z, m > 0, |v| < m^2 / 2 and each auxiliary R_J argument W > Z / 8, so every R_J and R_C below
@@ -445,7 +446,8 @@ bool shifted_polish(Real a, Real l, const Real &e, const Real &b1, const Real &b
 
 // R = (r^2 + 2 c r + b) ((r - c)^2 + sigma) from the Kerr coefficients, without the individual roots of the pair
 template<typename Real>
-Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_real, const Real &b1_seed = 0, const Real &b2_seed = 0) {
+Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_real, const Real &nearest,
+                      const Real &b1_seed, const Real &b2_seed) {
     using std::abs;
     using std::max;
     using std::sqrt;
@@ -548,8 +550,19 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_rea
     Real sigma = abs(H) * (abs(d) + c * c) > numerator_scale
                      ? Real((f0 * f0 - delta * k) / H) : Real(d - c * c);
     Real correction = 0;
-    if (four_real && (16 * abs(sigma) <= c * c || 16 * abs(sigma * H) < numerator_scale)) {
-        // Resolve the small root separation using the residual at the represented centre.
+    const Real c2_scale = c * c, separation = abs(sigma);
+    bool refine_pair = false;
+    if (four_real) {
+        // Keep the potential-numerator guard for real turning paths as well as the small-separation check.
+        refine_pair = 16 * separation <= c2_scale || 16 * abs(sigma * H) < numerator_scale;
+    } else if (32 * separation <= c2_scale && nearest < 2 * c) {
+        // On the 53/113/237-bit photon-orbit sweep, unrefined errors exceeded 64 eps only below
+        // 0.01 c^2 on this scale. The 1/32 margin still skips corrections on well-separated paths.
+        const Real distance = max(Real(0), Real(nearest - c));
+        refine_pair = 32 * (separation + distance * distance) <= c2_scale;
+    }
+    if (refine_pair) {
+        // Resolve the sign and magnitude of a small separation before testing the interval.
         const Rational ar(a), lr(l), er(e);
         const Rational cr = abs(offset) < Real(1) / 4 ? Rational(1) + Rational(offset) : Rational(c);
         const Rational zr = 4 * cr * cr;
@@ -800,6 +813,19 @@ class Evaluator {
             const Real u13 = x1 * x3 * y2 * y4 + y1 * y3 * x2 * x4;
             const Real u14 = x1 * x4 * y2 * y3 + y1 * y4 * x2 * x3;
             m = (u13 * u13 + u14 * u14) / 2;
+        } else if (sigma > 0 && m < z / 4) {
+            // Mean of the conjugate Carlson arguments. Rationalize Q+S when S<0.
+            const Real L = x1 * y2, R = y1 * x2;
+            const Real cx = cs / rs, cy = isinf(ro) ? Real(1) : Real(co / ro);
+            const Real S = cx * cy + sigma * x * y;
+            const Real Q = qx * qy;
+            if (S >= 0)
+                m = (L * L + R * R) * S + 2 * L * R * Q;
+            else {
+                // The product of these opposite terms is bounded by |v|/4.
+                const Real diff = (b1 - b2) * du / (L + R);
+                m = (2 * L * R) * ((sigma * du2) / (Q - S)) + diff * diff * S;
+            }
         }
         const Real v = -sigma * sq<Real>((b1 - b2) * du2);
         const Real w0 = z - du2 * D2;
@@ -882,12 +908,13 @@ class Evaluator {
     }
 
 public:
-    Evaluator(const Real &a_, const Real &l_, const Real &e_, bool four_real_, const Real &b1_seed = 0, const Real &b2_seed = 0)
+    Evaluator(const Real &a_, const Real &l_, const Real &e_, bool four_real_, const Real &nearest,
+              const Real &b1_seed, const Real &b2_seed)
         : a(a_), l(l_), e(e_), g(sqrt((1 - a_) * (1 + a_))), hp(1 + g), hm(a_ * a_ / hp),
           M(std::max(std::max(std::max(Real(1), hp), Real(sqrt(abs(a_ * a_ - l_ * l_ - e_)))),
                      std::max(Real(boost::math::cbrt(2 * (e_ + sq<Real>(l_ - a_)))), Real(sqrt(sqrt(abs(a_ * a_ * e_))))))),
           tol(boost::math::cbrt(sqrt(std::numeric_limits<Real>::epsilon() / 64))),
-          eps(std::numeric_limits<Real>::epsilon()), four_real(four_real_), F(factors(a_, l_, e_, four_real, b1_seed, b2_seed)),
+          eps(std::numeric_limits<Real>::epsilon()), four_real(four_real_), F(factors(a_, l_, e_, four_real, nearest, b1_seed, b2_seed)),
           D1(sq<Real>(F.b1 - F.c) + F.sigma),
           D2(F.quadratic_at_b2()) {}
 
@@ -968,7 +995,8 @@ class IIntegralQ : public Integral<Real, Complex> {
         auto &data = this->data;
         auto &I = data.radial_integrals;
         const Real &a = data.a, &lambda = data.lambda, &rs = data.r_s, &ro = data.r_o;
-        const retained::Evaluator<Real> ev(a, lambda, data.eta, four_real, Real(real(data.r1_c)), Real(real(data.r2_c)));
+        const retained::Evaluator<Real> ev(a, lambda, data.eta, four_real, std::min(rs, ro),
+                                           Real(real(data.r1_c)), Real(real(data.r2_c)));
         const auto m = four_real ? ev.four_real_moments(rs, ro, data.nu_r, reflected, inner) : ev.moments(rs, ro);
         const Real g = ev.gap(), approximate_k = 2 - a * lambda;
         // Round a small pole coefficient once before multiplying by the divided pole moment.

@@ -68,6 +68,8 @@ bool exterior(const Real &a, const Real &r) {
 // The two II/III triple-root rows exercise shifted factors and the divided horizon poles.
 // The S301, F0, F176, F275 and Y886 rows exercise the shifted polish and the certified radial decisions.
 // The B409, B559 and F321 rows cover the split horizon-pole evaluation, and Z4110 covers the region-II turn product.
+// Photon-ring crossings cover the small conjugate separation, Carlson mean, and a valid near-critical path.
+// GE114 needs the corrected separation on a short leg wholly beyond the pair centre.
 
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
