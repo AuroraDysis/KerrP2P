@@ -3,15 +3,17 @@
 #include "Common.h"
 #include "Integral.h"
 
+#include <boost/math/special_functions/ellint_rf.hpp>
+#include <boost/math/special_functions/ellint_rj.hpp>
+
 // radial anti-derivatives for case (2)
 template<typename Real, typename Complex>
 class IIntegral2 : public Integral<Real, Complex> {
 private:
-    Real ellint_sin_phi_rs2, ellint_sin_phi_ro2, ellint_sin_phi, ellint_sin_phi3, ellint_cos_phi2, ellint_c, ellint_k, ellint_phi;
-    Real E2_coeff, F2_coeff, Pi_p2_coeff, Pi_m2_coeff, Pi_p2_ellint_n, Pi_m2_ellint_n;
+    Real ellint_sin_phi_rs2, ellint_sin_phi_ro2, ellint_k;
+    Real E2_coeff, F2_coeff, Pi_12_ellint_n;
 
-    Real F2, Pi_p2, Pi_m2, Ip, Im;
-    Real E2, Pi_12, I1, I2, Pi_12_ellint_n;
+    Real E2, Pi_12, I1, I2;
 
     std::array<Real, 3> integral_rs;
     std::array<Real, 3> integral_ro;
@@ -21,9 +23,6 @@ public:
     }
 
     void pre_calc() {
-        const Real &rp = this->data.rp;
-        const Real &rm = this->data.rm;
-
         const Real &r1 = this->data.r1;
         const Real &r2 = this->data.r2;
         const Real &r3 = this->data.r3;
@@ -45,10 +44,6 @@ public:
 
         E2_coeff = sqrt((r1 - r3) * (r2 - r4));
         F2_coeff = 2 / E2_coeff;
-        Pi_p2_coeff = 2 * (-r3 + r4) / (E2_coeff * (-r3 + rp) * (-r4 + rp));
-        Pi_m2_coeff = 2 * (-r3 + r4) / (E2_coeff * (-r3 + rm) * (-r4 + rm));
-        Pi_p2_ellint_n = ((r1 - r4) * (r3 - rp)) / ((r1 - r3) * (r4 - rp));
-        Pi_m2_ellint_n = ((r1 - r4) * (r3 - rm)) / ((r1 - r3) * (r4 - rm));
         Pi_12_ellint_n = (r1 - r4) / (r1 - r3);
     }
 
@@ -57,37 +52,45 @@ public:
         const Real &lambda = this->data.lambda;
         const Real &rp = this->data.rp;
         const Real &rm = this->data.rm;
+        const Real &r1 = this->data.r1;
+        const Real &r2 = this->data.r2;
         const Real &r3 = this->data.r3;
+        const Real &r4 = this->data.r4;
 
-        ellint_cos_phi2 = 1 - ellint_sin_phi2;
-        ellint_sin_phi = sqrt(ellint_sin_phi2);
-        ellint_sin_phi3 = ellint_sin_phi2 * ellint_sin_phi;
-
-        ellint_phi = asin(ellint_sin_phi);
-        F2 = F2_coeff * ellint_1(ellint_k, ellint_phi);
-        Pi_p2 = Pi_p2_coeff * ellint_3(ellint_k, Pi_p2_ellint_n, ellint_phi);
-        Pi_m2 = Pi_m2_coeff * ellint_3(ellint_k, Pi_m2_ellint_n, ellint_phi);
-
-        Ip = F2 / (r3 - rp) - Pi_p2;
-        Im = F2 / (r3 - rm) - Pi_m2;
+        const Real sin_phi = sqrt(ellint_sin_phi2);
+        const Real d43 = r4 - r3;
+        auto endpoint_ratio = [&](const Real &p) -> Real {
+            return isinf(r) ? Real(1) : Real((r - p) / (r - r3));
+        };
+        // Form 1 - sin²(phi), 1 - k² sin²(phi) and 1 - n sin²(phi) from positive gaps.
+        const Real x = d43 / (r4 - r1) * endpoint_ratio(r1);
+        const Real y = d43 / (r4 - r2) * endpoint_ratio(r2);
+        const Real scale = F2_coeff * sin_phi;
+        const Real u = endpoint_ratio(r4);
+        const Real rf = boost::math::ellint_rf(x, y, Real(1));
+        const Real F2 = scale * rf;
+        auto pole = [&](const Real &h) -> Real {
+            const Real d = r4 - h, w = d43 / d, p = w * endpoint_ratio(h);
+            // Combining the R_F terms of F and Pi removes both divisions by r3 - h.
+            const Real rj = boost::math::ellint_rj(x, y, Real(1), p);
+            return (scale / d) * (rf - (w * u / 3) * rj);
+        };
+        const Real Ip = pole(rp), Im = pole(rm);
 
 #ifdef PRINT_DEBUG
         fmt::println("I2 - ellint_sin_phi2: {}, ellint_k: {}", ellint_sin_phi2, ellint_k);
-        fmt::println("I2 - F2: {}, E2: {}, Pi_p2: {}, Pi_m2: {}, Ip: {}, Im: {}", F2, E2, Pi_p2, Pi_m2, Ip, Im);
+        fmt::println("I2 - F2: {}, Ip: {}, Im: {}", F2, Ip, Im);
 #endif
 
         // I_r
         integral[0] = F2;
         // I_phi
-        integral[1] = (a * (-2 * rp * Ip + a * Ip * lambda + (2 * rm - a * lambda) * Im)) / (rm - rp);
+        integral[1] = a * ((2 * rp - a * lambda) * Ip - (2 * rm - a * lambda) * Im) / (rp - rm);
         if (this->data.calc_t_f && !isinf(this->data.r_o)) {
             // I_t
-            const Real &r1 = this->data.r1;
-            const Real &r2 = this->data.r2;
-            const Real &r4 = this->data.r4;
             const Real &eta = this->data.eta;
 
-            using boost::math::ellint_rd;
+            const Real ellint_phi = asin(sin_phi);
             E2 = E2_coeff * boost::math::ellint_2(ellint_k, ellint_phi);
             Pi_12 = F2_coeff * boost::math::ellint_3(ellint_k, Pi_12_ellint_n, ellint_phi);
             I1 = r3 * F2 + (r4 - r3) * Pi_12;
@@ -123,7 +126,7 @@ public:
 
         auto &radial_integrals = this->data.radial_integrals;
         for (int i = 0; i < 3; ++i) {
-            radial_integrals[i] = is_plus ? integral_ro[i] + integral_rs[i] : integral_ro[i] - integral_rs[i];
+            radial_integrals[i] = is_plus ? Real(integral_ro[i] + integral_rs[i]) : Real(integral_ro[i] - integral_rs[i]);
         }
 #ifdef PRINT_DEBUG
         fmt::println("I2: {}, {}, {}", radial_integrals[0], radial_integrals[1], radial_integrals[2]);

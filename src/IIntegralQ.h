@@ -177,8 +177,9 @@ S symmetric(Real m, Real v, Real z, S p, const Real &tol, bool rj) {
     Real fac = 1;
     S acc = lift(p, Real(0));
     for (int it = 0; it < 512; ++it) {
-        const S mu = rj ? (2 * m + z + 2 * p) / 5 : lift(p, (2 * m + z) / 3);
-        const S X = (mu - m) / mu, Zd = (mu - z) / mu, P = rj ? (mu - p) / mu : lift(p, Real(0));
+        const Real sum = 2 * m + z;
+        const S mu = rj ? S((sum + 2 * p) / 5) : lift(p, Real(sum / 3));
+        const S X = (mu - m) / mu, Zd = (mu - z) / mu, P = rj ? S((mu - p) / mu) : lift(p, Real(0));
         const S V = v / (mu * mu);
         if (max(max(mag(X) + sqrt(mag(V)), mag(Zd)), mag(P)) < tol) {
             const S xy = X * X - V, eb = xy * Zd;
@@ -194,7 +195,9 @@ S symmetric(Real m, Real v, Real z, S p, const Real &tol, bool rj) {
         }
         const Real g = sqrt(m * m - v), pair = sqrt(2 * (m + g)), sz = sqrt(z), lambda = g + sz * pair;
         if (rj) {
-            acc = acc + fac * rc(sq(p * (pair + sz) + g * sz), p * sq(p + lambda), tol);
+            const Real ps = pair + sz, gs = g * sz;
+            const S a = p * ps + gs, b = p + lambda;
+            acc = acc + fac * rc(sq(a), S(p * sq(b)), tol);
             fac /= 4;
             p = (p + lambda) / 4;
         }
@@ -217,13 +220,13 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e) {
     using std::max;
     using std::sqrt;
     const Real eps = std::numeric_limits<Real>::epsilon();
-    const Real A = a * a - l * l - e, B = 2 * (e + sq(l - a)), C = -a * a * e;
-    auto f = [&](const Real &z) { return z * (sq(A + z) - 4 * C) - B * B; };
+    const Real A = a * a - l * l - e, B = 2 * (e + sq<Real>(l - a)), C = -a * a * e;
+    auto f = [&](const Real &z) -> Real { return z * (sq<Real>(A + z) - 4 * C) - B * B; };
     // f(4 + y) = f4 + y (f1 + y (f2 + y)) with f4 formed from a - 1 and l - 2: near the extremal spherical family
     // (z = 4) the uncentred f loses its sign to cancellation, so the bracket reads the centred form there
     const Real al = a - 1, ll = l - 2, t = -2 * al - ll - al * ll, u = 2 * al - 3 * ll + al * ll - ll * ll;
-    const Real f4 = 16 * ((a * a + t) * u - t * e), f1 = sq(A + 4) - 4 * C + 8 * (A + 4), f2 = 2 * A + 12;
-    auto centred = [&](const Real &y) { return f4 + y * (f1 + y * (f2 + y)); };
+    const Real f4 = 16 * ((a * a + t) * u - t * e), f1 = sq<Real>(A + 4) - 4 * C + 8 * (A + 4), f2 = 2 * A + 12;
+    auto centred = [&](const Real &y) -> Real { return f4 + y * (f1 + y * (f2 + y)); };
     auto sign = [&](const Real &z) { return abs(z - 4) < Real(1) / 4 ? centred(z - 4) : f(z); };
     // largest zero: above the local minimum when f is not positive there, else the only positive crossing
     Real lo = 0, hi = 2 + abs(A) + abs(B) + abs(C);
@@ -276,17 +279,18 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e) {
         }
     }
     const Real D = B / v;
-    const Real b = s <= 0 ? (s - D) / 2 : 2 * C / (s + D);
+    const Real b = s <= 0 ? Real((s - D) / 2) : Real(2 * C / (s + D));
     const Real b1 = -c - sqrt(c * c - b), b2 = b / b1;
     const Real H = (c - b1) * (c - b2);
-    const Real d = s >= 0 ? (s + D) / 2 : C / b;
+    const Real d = s >= 0 ? Real((s + D) / 2) : Real(C / b);
     // sigma = d - c^2 = R(c) / H; R(c) centred on r = 1 keeps a small near-extremal numerator
-    const Real f0 = offset * (2 + offset) + sq(1 - a) + a * (2 - l);
+    const Real f0 = offset * (2 + offset) + sq<Real>(1 - a) + a * (2 - l);
     const Real delta = offset * offset - (1 - a) * (1 + a);
-    const Real k = e + sq(l - a);
-    const Real sigma = abs(H) * (abs(d) + c * c) > f0 * f0 + abs(delta) * k ? (f0 * f0 - delta * k) / H : d - c * c;
+    const Real k = e + sq<Real>(l - a);
+    const Real sigma = abs(H) * (abs(d) + c * c) > f0 * f0 + abs(delta) * k
+                           ? Real((f0 * f0 - delta * k) / H) : Real(d - c * c);
     // the factorisation checks itself: the resolvent residual and the reconstructed coefficients
-    const Real scale = abs(z) * (sq(abs(A) + abs(z)) + 4 * abs(C)) + B * B;
+    const Real scale = abs(z) * (sq<Real>(abs(A) + abs(z)) + 4 * abs(C)) + B * B;
     if (!(abs(f(z)) <= 64 * eps * scale))
         throw std::runtime_error("retained: resolvent residual");
     const Real c0 = b1 * b2 - 3 * c * c + sigma, c1 = 2 * c * (c * c + sigma - b1 * b2), c2 = b1 * b2 * (c * c + sigma);
@@ -335,7 +339,7 @@ class Evaluator {
     // r - c, from c - 1 where that offset is small
     Real cgap(const Real &r) const {
         using std::abs;
-        return abs(F.offset) < Real(1) / 4 ? (r - 1) - F.offset : r - F.c;
+        return abs(F.offset) < Real(1) / 4 ? Real((r - 1) - F.offset) : Real(r - F.c);
     }
 
     // the pole moment by the series of the weighted density on [mid - half, mid + half] in u (when K_15 - I_0 cancels)
@@ -376,10 +380,10 @@ class Evaluator {
             gn /= 2 * n;
             co.push_back(gn);
             pole = gn - ell * pole;
-            total = total + (n % 2 == 0 ? pole / (n + 1) : pole * (half / mid) / (n + 2));
+            total = total + (n % 2 == 0 ? H(pole / (n + 1)) : H(pole * Real(half / mid) / (n + 2)));
             bound /= radius;
             if (bound < eps / 8)
-                return 2 * half * mid * total / (lh * sqrt(x1 * x2 * q0));
+                return Real(2 * half * mid) * total / (lh * Real(sqrt(x1 * x2 * q0)));
         }
         throw std::runtime_error("retained: local pole series");
     }
@@ -388,7 +392,7 @@ class Evaluator {
     Moments<Real> far(const Real &rs, const Real &ro) const {
         const Real x = 1 / rs, v = isinf(ro) ? Real(0) : rs / ro;
         const Real du = isinf(ro) ? x : ((ro - rs) / ro) / rs;
-        const Real A = (a * a - l * l - e) * x * x, B = 2 * (e + sq(l - a)) * x * x * x, C = -a * a * e * sq(x * x);
+        const Real A = (a * a - l * l - e) * x * x, B = 2 * (e + sq<Real>(l - a)) * x * x * x, C = -a * a * e * sq<Real>(x * x);
         const std::array<Real, 3> pc{A, B, C};
         const Real hpX = hp * x, hmX = hm * x;
         Real vpow = 1, vsum = 1;
@@ -463,9 +467,10 @@ class Evaluator {
         const Real U = x1 * x2 * qy + y1 * y2 * qx, z = U * U;
         const Real du2 = du * du;
         const Real m = z - du2 * ((b1 - c) * (b2 - c) + sigma);
-        const Real v = -sigma * sq((b1 - b2) * du2);
+        const Real v = -sigma * sq<Real>((b1 - b2) * du2);
         const Real w0 = z - du2 * D2;
-        auto wh = [&](const auto &h) { return z - du2 * D1 * (b2 - h) / (b1 - h); };
+        const Real wscale = du2 * D1;
+        auto wh = [&](const auto &h) -> std::decay_t<decltype(h)> { return z - wscale * (b2 - h) / (b1 - h); };
         const Real wp = wh(hp), wm = wh(hm);
         if (!(m > 0 && abs(v) < m * m / 2 && min(min(wp, wm), isinf(ro) ? z : w0) > z / 8)) {
             // a margin fails (an auxiliary W near zero, a turn nearby): split at the midpoint in u
@@ -478,12 +483,16 @@ class Evaluator {
         }
         const Real J = 2 * du * symmetric(m, v, z, z, tol, false);
         // K_i5 = int L_i / L_5 du / sqrt(P) for the fifth factor L_5 with values fx, fy at the ends, d5 = d_i5
-        auto ratio = [&](int i, const auto &d5, const auto &W, const auto &fx, const auto &fy) {
+        auto ratio = [&](int i, const auto &d5, const auto &W, const auto &fx, const auto &fy)
+                -> std::decay_t<decltype(W)> {
+            using Value = std::decay_t<decltype(W)>;
             const Real xi = i == 1 ? x1 : x2, yi = i == 1 ? y1 : y2, xj = i == 1 ? x2 : x1, yj = i == 1 ? y2 : y1;
             const Real di = i == 1 ? D1 : D2, other = i == 1 ? b1 - b2 : b2 - b1;
-            const auto S = (xj / xi * qx) * fy + (yj / yi * qy) * fx;
-            const auto Q = (fx / (xi * xi)) * (fy / (yi * yi)) * W;
-            return 2 * du * (du2 * other * di / (3 * d5) * symmetric(m, v, z, W, tol, true) + rc(S * S, Q, tol));
+            const Real sx = xj / xi * qx, sy = yj / yi * qy, xx = xi * xi, yy = yi * yi;
+            const Value S = sx * fy + sy * fx, Q = (fx / xx) * (fy / yy) * W;
+            const Value S2 = S * S;
+            const Real scale = du2 * other * di, width = 2 * du;
+            return width * (scale / (3 * d5) * symmetric(m, v, z, W, tol, true) + rc(S2, Q, tol));
         };
         auto cancels = [](const Real &K, const Real &J_) { return abs(K - J_) < (abs(K) + abs(J_)) / 32; };
         Real ip, im, dh;
@@ -499,7 +508,7 @@ class Evaluator {
             im = p.m - g * p.d;
             dh = p.d;
         } else {
-            auto pole = [&](const Real &h, const Real &w, bool plus) {
+            auto pole = [&](const Real &h, const Real &w, bool plus) -> Real {
                 const Real hx = dist(rs, plus) / rs, hy = isinf(ro) ? Real(1) : dist(ro, plus) / ro;
                 const Real K = ratio(1, b1 - h, w, hx, hy);
                 return cancels(K, J) ? localpole(y + du / 2, du / 2, h, 0) : (K - J) / (h - b1);
@@ -524,11 +533,11 @@ class Evaluator {
 public:
     Evaluator(const Real &a_, const Real &l_, const Real &e_)
         : a(a_), l(l_), e(e_), g(sqrt((1 - a_) * (1 + a_))), hp(1 + g), hm(a_ * a_ / hp),
-          M(std::max(std::max(std::max(Real(1), hp), sqrt(abs(a_ * a_ - l_ * l_ - e_))),
-                     std::max(boost::math::cbrt(2 * (e_ + sq(l_ - a_))), sqrt(sqrt(abs(a_ * a_ * e_)))))),
+          M(std::max(std::max(std::max(Real(1), hp), Real(sqrt(abs(a_ * a_ - l_ * l_ - e_)))),
+                     std::max(Real(boost::math::cbrt(2 * (e_ + sq<Real>(l_ - a_)))), Real(sqrt(sqrt(abs(a_ * a_ * e_))))))),
           tol(boost::math::cbrt(sqrt(std::numeric_limits<Real>::epsilon() / 64))),
-          eps(std::numeric_limits<Real>::epsilon()), F(factors(a_, l_, e_)), D1(sq(F.b1 - F.c) + F.sigma),
-          D2(sq(F.b2 - F.c) + F.sigma) {}
+          eps(std::numeric_limits<Real>::epsilon()), F(factors(a_, l_, e_)), D1(sq<Real>(F.b1 - F.c) + F.sigma),
+          D2(sq<Real>(F.b2 - F.c) + F.sigma) {}
 
     Real gap() const { return g; }
 

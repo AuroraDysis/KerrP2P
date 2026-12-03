@@ -57,7 +57,8 @@ bool exterior(const Real &a, const Real &r) {
 // scripts/radial_reference.py: the 276 physical rows of the qualification of the retained-quadratic route
 // (src/IIntegralQ.h: regions II and III and their boundary r3 = r4, the witnesses of both reviews of the earlier
 // region-II fixes, region I and III controls), two rows of the earlier fixture, and the two witnesses of the review
-// of the port (a near-extremal resolvent; a source outside r_+ by less than the rounding of r_s - r_+).
+// of the port (a near-extremal resolvent; a source outside r_+ by less than the rounding of r_s - r_+), plus the
+// reflected region-I regression with a radial root close to the outer-horizon pole.
 //
 // Tolerance |I_i - I_ref| <= C max(1, kappa_i) eps(Real) |I_ref|. kappa_i sums |x dI_i/dx| / |I_i| (the script) over the
 // inputs x of (a, lambda, eta, r_s, r_o) that reach the code rounded, so kappa_i eps bounds the effect of that rounding:
@@ -67,12 +68,8 @@ bool exterior(const Real &a, const Real &r) {
 // roundings in its arguments and assembly. Counting every input instead (the qualification's 64 max(1, kappa) eps)
 // hides the loss of a stabiliser on the rows that need one, whose exact inputs make kappa eps large: dropping the W
 // subdivision multiplies the error of the binary64 snap witness by 10^6, and forming 1/r_s - 1/r_o by subtraction
-// loses every digit of the 2 -> 2 + 2^-51 row. Rows the dispatch sends to IIntegral2's Legendre forms (region I,
-// unchanged here) count every input, as that route was not built for exact inputs, with the same C. One result is
-// over it, pre-existing in IIntegral2: the region-I outward row's I_phi at 113 bits, 958 eps or 304 kappa eps
-// relative, 4.75 times this tolerance (q98399). That one value is held finite and under 8 times the tolerance (the
-// measurement and a margin of 1.7 for another compiler or library); the row's other values and precisions meet the
-// ordinary tolerance.
+// loses every digit of the 2 -> 2 + 2^-51 row. Rows the dispatch sends to IIntegral2 (region I) count every input
+// with the same C, accounting for rounding in the individual radial roots and the endpoint primitives.
 //
 // Refusals: a row with an endpoint at the computed r_+ ("rp") may be refused (R_OUT_OF_RANGE) or give finite values,
 // as the rounding of 1 + sqrt(1 - a^2) falls against r_+ of the represented spin, whose side the route decides
@@ -160,13 +157,6 @@ TEMPLATE_TEST_CASE("Radial integrals against quadrature", "[radial]", TEST_TYPES
             const Real tol = C * std::max(Real(1), Real(kappa)) * eps * abs(ref);
             INFO("integral " << i << ": |error| = " << err << ", tolerance = " << tol << ", kappa = " << kappa);
             CHECK(boost::math::isfinite(I[i]));
-            if (legendre && std::string(ray.name) == "region I outward" && i == 1 &&
-                std::numeric_limits<Real>::digits == 113) {
-                CHECK(err <= 8 * tol);
-                std::cout << "radial " << TypeName<Real>::Get() << ": known IIntegral2 overrun, " << ray.name
-                          << ", integral 1: |error| / tolerance " << double(err / tol) << " (cap 8)" << std::endl;
-                continue;
-            }
             CHECK(err <= tol);
             if (tol > 0 && double(err / tol) > worst) {
                 worst = double(err / tol);
