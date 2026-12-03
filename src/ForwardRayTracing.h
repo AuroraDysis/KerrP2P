@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Common.h"
-#include "IIntegral2.h"
 #include "IIntegralQ.h"
 #include "GIntegral.h"
 #include "ObjectPool.h"
@@ -169,7 +168,6 @@ ForwardRayTracingResult<LReal, LComplex> get_low_prec(const ForwardRayTracingRes
 template <typename Real, typename Complex>
 class ForwardRayTracing
 {
-    friend class IIntegral2<Real, Complex>;
 
     friend class IIntegralQ<Real, Complex>;
 
@@ -188,9 +186,12 @@ private:
         std::fill(angular_integrals.begin(), angular_integrals.end(), std::numeric_limits<Real>::quiet_NaN());
     }
 
+    bool no_exterior_pair;
+
     void init_radial_potential_roots()
     {
-        Real AA = a * a - eta - lambda * lambda;
+        const Real aa = a*a;
+        Real AA = aa - eta - lambda * lambda;
         Real BB = 2 * (eta + (lambda - a) * (lambda - a));
         Real CC = -a * a * eta;
         Real PP = -AA * AA / 12 - CC;
@@ -200,8 +201,16 @@ private:
         Real omega_pm_1 = -QQ * half<Real>();
         Real omega_pm_2 = MY_CUBE(PP) / 27 + MY_SQUARE(QQ) / 4;
 
+        no_exterior_pair = false;
         if (omega_pm_2 > 0)
         {
+            // A negative quartic discriminant allows just the two real roots
+            // already bracketed by R(0)<0 and R(r_+)>=0.
+            if (r_s > 2 && r_o > 2 && a != 0 && aa <= 1 && eta > 0 && AA < -aa) {
+                const Real pos = 27*BB*BB, neg = -4*AA*(AA*AA-36*CC);
+                const Real err = 64*std::numeric_limits<Real>::epsilon()*(pos+neg);
+                no_exterior_pair = err > 0 && pos-neg > err;
+            }
             omega_pm = cbrt(omega_pm_1 + sqrt(omega_pm_2)) +
                        cbrt(omega_pm_1 - sqrt(omega_pm_2));
         }
@@ -278,7 +287,13 @@ private:
 
     void calcI()
     {
-        const auto path = retained::classify_radial_path(a, lambda, eta, r_s, r_o, nu_r, r3, r4);
+        if (no_exterior_pair) {
+            ray_status = nu_r == Sign::NEGATIVE ? RayStatus::FALLS_IN : RayStatus::NORMAL;
+            if (ray_status == RayStatus::NORMAL)
+                I_integral_q->calc();
+            return;
+        }
+        const auto path = retained::classify_radial_path(a, lambda, eta, r_s, r_o, nu_r, Real(real(r3_c)), Real(real(r4_c)));
         ray_status = path.status;
         if (path.status != RayStatus::NORMAL)
             return;
@@ -319,7 +334,6 @@ public:
     ForwardRayTracing<Real, Complex>()
     {
         reset_variables();
-        I_integral_2 = std::make_shared<IIntegral2<Real, Complex>>(*this);
         I_integral_q = std::make_shared<IIntegralQ<Real, Complex>>(*this);
         G_integral = std::make_shared<GIntegral<Real, Complex>>(*this);
     }
@@ -334,7 +348,6 @@ public:
         pool.clear();
     }
 
-    std::shared_ptr<IIntegral2<Real, Complex>> I_integral_2;
     std::shared_ptr<IIntegralQ<Real, Complex>> I_integral_q;
     std::shared_ptr<GIntegral<Real, Complex>> G_integral;
 

@@ -31,7 +31,6 @@ enum class RayStatus {
     THETA_OUT_OF_RANGE, // theta should be in [theta_m, theta_p]
     ARGUMENT_ERROR,
     INTERNAL_ERROR, // may be caused by not enough precision
-    UNKOWN_ERROR,
 };
 
 constexpr const char *ray_status_to_str(RayStatus status) {
@@ -52,10 +51,8 @@ constexpr const char *ray_status_to_str(RayStatus status) {
             return "ARGUMENT_ERROR";
         case RayStatus::INTERNAL_ERROR:
             return "INTERNAL_ERROR";
-        case RayStatus::UNKOWN_ERROR:
-            return "UNKOWN_ERROR";
     }
-    return "UNKOWN_ERROR";
+    return "INTERNAL_ERROR";
 }
 
 enum class Sign : int {

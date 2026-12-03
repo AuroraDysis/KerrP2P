@@ -145,6 +145,20 @@ RadialPath classify_radial_path(const Real &a, const Real &l, const Real &e, con
                     return turning_path(xs < seed, xo < seed, inward, increasing, decreasing);
             }
         }
+        // Bound the quadratic remainder in P(x) about the proposed centre t
+        // by its value at g. The resulting parabola can certify P(x)>0 for x>=g.
+        if (!isnan(seed) && !isinf(seed)) {
+            const Real t = seed > g ? seed : g, tt = t*t;
+            const Real positive = (g+2*t)*g + 3*tt + 4*(g+2*t);
+            const Real qmin = positive + c2 - 64*eps*(positive+cscale);
+            const Real p = t*(2+t)+p0, pn = t*(2+t)+pscale;
+            const Real pmin = p*p - (tt-g2)*k - 64*eps*(pn*pn+(tt+g2)*k);
+            const Real slope_terms = ((4*t+12)*t)*t;
+            const Real slope_max = abs(slope_terms+2*c2*t+4*p0) + 64*eps*(slope_terms+2*cscale*t+4*pscale);
+            const Real discriminant = 4*qmin*pmin, slope2 = slope_max*slope_max;
+            if (qmin > 0 && pmin > 0 && sign(Real(discriminant-slope2), abs(discriminant)+slope2) > 0)
+                return {inward ? RayStatus::FALLS_IN : RayStatus::NORMAL};
+        }
     }
 
     const Rational ar(a), lr(l), er(e), gr = (1-ar)*(1+ar);

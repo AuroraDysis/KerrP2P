@@ -3,6 +3,7 @@
 #include "Common.h"
 #include "Integral.h"
 #include "RadialPath.h"
+#include "Twofold.h"
 
 #include <boost/math/special_functions/cbrt.hpp>
 #include <boost/math/special_functions/ellint_rc.hpp>
@@ -28,16 +29,17 @@
 // written as c +- t, t^2 = -sigma, gives R_F and R_J arguments Z, m +- sqrt(v) with v polynomial in t^2. In Ia
 // both pair factors have their sign flipped to make them positive, leaving their product and paired determinants
 // unchanged. A small real-pair m uses the positive linear factors with (2 t, 0) at a tagged turn. Near a double
-// root, the exact resolvent residual corrects the centre distances and the exact potential gives sigma.
+// root, the resolvent route corrects the centre with an exact residual. The shifted route instead deflates
+// R(1+x) by the two lower roots. Both evaluate the potential at the corrected centre to obtain sigma.
 // One real duplication on (m, v, Z) covers a real, a double and a complex-conjugate pair. A panel is
 // admitted only with Z, m > 0, |v| < m^2 / 2 and each auxiliary R_J argument W > Z / 8, so every R_J and R_C below
 // has a positive last argument (Boost's ellint_rc and ellint_rj return a Cauchy principal value for a negative one;
 // none is passed); otherwise the panel is split at its midpoint in u. Short intervals enter as
 // du = ((r_o - r_s) / r_o) / r_s, pole factors as the horizon distance over r (whose sign, and value where r - 1 and
 // sqrt((1 - a)(1 + a)) cancel, come from an exactly formed numerator), and the edge of I_2 as a quotient.
-// At a close inner turn with a separated b2, R(r_+) resolves the outer pole distance. A small outer pole residue
+// At a close inner turn, R(r_+) resolves the outer pole distance when the gap to b2 is well resolved. A small outer pole residue
 // uses the difference of squares of 2 - a lambda and 2g in the azimuth and time assembly.
-// Near the extremal cluster, the positive lower root and the turn radii retain their offsets from r=1.
+// The shifted factorisation retains the offsets of the positive lower root and both turns from r=1.
 // Where (I_+ - I_-) / (r_+ - r_-) cancels it is carried as a divided difference (Secant below); where
 // K_15 - I_0 cancels, the pole moment is a local series; a distant source uses the convergent expansion about
 // u = 0. Derivation and qualification: the astra research run of 2026-12-02 (DaidalosWiki records,
@@ -321,9 +323,74 @@ public:
     }
 };
 
+// Polish the rounded root seeds in twofold arithmetic before deflating R(1+x).
+// If the correction loses more than 30 bits, use exact arithmetic for that step.
+inline bool shifted_double(double a, double l, double e, double b1, double b2, Factors<double> &result) {
+    constexpr double eps = std::numeric_limits<double>::epsilon(), cancellation = 0x1p-30;
+    // The simultaneous reversal keeps (1-a)^2 small without cancellation.
+    if (a < 0) {
+        a = -a;
+        l = -l;
+    }
+    const Twofold A(a), L(l), ma = 1-A, g2 = ma*(1+A), al = L-A;
+    const Twofold p = ma*ma+A*(2-L), k = e+al*al;
+    const Twofold c0 = p*p+g2*k, c1 = 4*p, c2 = 4+2*p-k;
+    const auto value = [&](Twofold x) { return (((x+4)*x+c2)*x+c1)*x+c0; };
+    const auto polish = [&](Twofold x, double lo, double hi, Twofold &out) {
+        for (int i = 0; i < 3; ++i) {
+            if (!(lo < x.hi && x.hi < hi))
+                return false;
+            const Twofold slope = ((4*x+12)*x+2*c2)*x+c1;
+            const double ax = abs(x.hi);
+            const double bound = ((4*ax+12)*ax+2*abs(c2.hi))*ax+abs(c1.hi);
+            if (!(abs(slope.hi) > cancellation*bound))
+                return false;
+            const Twofold dx = value(x)/slope;
+            x = x-dx;
+            if (abs(dx.hi) <= eps*abs(x.hi)/2) {
+                out = x;
+                return lo < x.hi && x.hi < hi;
+            }
+        }
+        return false;
+    };
+    Twofold x1(0), x2(0);
+    if (!polish(Twofold(b1)-1, -6-abs(c0.hi)-abs(c1.hi)-abs(c2.hi), -1, x1) ||
+        !polish(Twofold(b2)-1, -.5, 0, x2))
+        return false;
+    const Twofold t0 = -c0/x1, t1 = (t0-c1)/x1, t2 = (t1-c2)/x1;
+    const Twofold centre = -(t2+x2)*.5, q0 = -t0/x2;
+    const Twofold f = centre*(2+centre)+p, delta = centre*centre-g2;
+    const Twofold numerator = f*f-delta*k;
+    const double cabs = abs(centre.hi), pbound = cabs*(2+cabs)+abs(p.hi);
+    const double bound = pbound*pbound+(centre.hi*centre.hi+g2.hi)*k.hi;
+    if (!(centre.hi > cancellation*(abs(t2.hi)+abs(x2.hi))))
+        return false;
+    const Twofold h = (centre-x1)*(centre-x2);
+    double sigma;
+    if (numerator.hi < -cancellation*bound) {
+        sigma = (numerator/h).hi;
+    } else {
+        const Rational cr = 1+Rational(centre.hi)+Rational(centre.lo);
+        sigma = double(potential(cr, Rational(a), Rational(l), Rational(e)))/h.hi;
+    }
+    if (!(sigma < 0))
+        return false;
+    const double upper = centre.hi+(centre.lo+std::sqrt(-sigma)), lower = q0.hi/upper;
+    const double h0 = (x1*x2).hi, h1 = -(x1+x2).hi, q1 = -2*centre.hi;
+    if (!(abs(h0*q0.hi-c0.hi) <= 64*eps*abs(h0*q0.hi) &&
+          abs((h1*q0.hi+h0*q1)-c1.hi) <= 64*eps*(abs(h1*q0.hi)+abs(h0*q1)) &&
+          abs((h0+h1*q1+q0.hi)-c2.hi) <= 64*eps*(abs(h0)+abs(h1*q1)+abs(q0.hi)) &&
+          abs((h1+q1)-4) <= 64*eps*(abs(h1)+abs(q1))))
+        return false;
+    result = {(1+x1).hi, (1+x2).hi, (1+centre).hi, sigma, centre.hi, centre.lo,
+              x2.hi, x2.lo, lower, upper, true};
+    return true;
+}
+
 // R = (r^2 + 2 c r + b) ((r - c)^2 + sigma) from the Kerr coefficients, without the individual roots of the pair
 template<typename Real>
-Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_real) {
+Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_real, const Real &b1_seed = 0, const Real &b2_seed = 0) {
     using std::abs;
     using std::max;
     using std::sqrt;
@@ -339,6 +406,11 @@ Factors<Real> factors(const Real &a, const Real &l, const Real &e, bool four_rea
         const Real aa = a*a, p_half = Real(1)/4 + aa - a*l;
         const Real r_half = p_half*p_half - (aa-Real(3)/4)*(e+sq<Real>(l-a));
         if (r_half < 0) {
+            if constexpr (std::is_same_v<Real,double>) {
+                Factors<double> result{};
+                if (shifted_double(a,l,e,b1_seed,b2_seed,result))
+                    return result;
+            }
             const ShiftedQuartic<Real> p(a,l,e);
             const Real g = sqrt((1-a)*(1+a));
             if (p.sign(-Real(1)/2) < 0 && p.sign(g) > 0) {
@@ -747,12 +819,12 @@ class Evaluator {
     }
 
 public:
-    Evaluator(const Real &a_, const Real &l_, const Real &e_, bool four_real_)
+    Evaluator(const Real &a_, const Real &l_, const Real &e_, bool four_real_, const Real &b1_seed = 0, const Real &b2_seed = 0)
         : a(a_), l(l_), e(e_), g(sqrt((1 - a_) * (1 + a_))), hp(1 + g), hm(a_ * a_ / hp),
           M(std::max(std::max(std::max(Real(1), hp), Real(sqrt(abs(a_ * a_ - l_ * l_ - e_)))),
                      std::max(Real(boost::math::cbrt(2 * (e_ + sq<Real>(l_ - a_)))), Real(sqrt(sqrt(abs(a_ * a_ * e_))))))),
           tol(boost::math::cbrt(sqrt(std::numeric_limits<Real>::epsilon() / 64))),
-          eps(std::numeric_limits<Real>::epsilon()), four_real(four_real_), F(factors(a_, l_, e_, four_real)),
+          eps(std::numeric_limits<Real>::epsilon()), four_real(four_real_), F(factors(a_, l_, e_, four_real, b1_seed, b2_seed)),
           D1(sq<Real>(F.b1 - F.c) + F.sigma),
           D2(F.shifted ? Real(((F.b2_offset-F.lower_turn)+F.b2_correction)*
                               ((F.b2_offset-F.upper_turn)+F.b2_correction)) : Real(sq<Real>(F.b2-F.c)+F.sigma)) {}
@@ -834,7 +906,7 @@ class IIntegralQ : public Integral<Real, Complex> {
         auto &data = this->data;
         auto &I = data.radial_integrals;
         const Real &a = data.a, &lambda = data.lambda, &rs = data.r_s, &ro = data.r_o;
-        const retained::Evaluator<Real> ev(a, lambda, data.eta, four_real);
+        const retained::Evaluator<Real> ev(a, lambda, data.eta, four_real, Real(real(data.r1_c)), Real(real(data.r2_c)));
         const auto m = four_real ? ev.four_real_moments(rs, ro, data.nu_r, reflected, inner) : ev.moments(rs, ro);
         const Real g = ev.gap(), approximate_k = 2 - a * lambda;
         // Round a small pole coefficient once before multiplying by the divided pole moment.
@@ -900,14 +972,6 @@ public:
 
     void calc_four_real(bool reflected, bool inner) { calc_path(true, reflected, inner); }
 
-    void calc_four_real(bool reflected) {
-        auto &d = this->data;
-        const auto path = retained::classify_radial_path(d.a, d.lambda, d.eta, d.r_s, d.r_o, d.nu_r, d.r3, d.r4);
-        if (path.status == RayStatus::NORMAL && path.exterior_pair)
-            calc_four_real(reflected, path.inner);
-        else
-            d.ray_status = path.status == RayStatus::NORMAL ? RayStatus::R_OUT_OF_RANGE : path.status;
-    }
 };
 
 template<typename Real, typename Complex>

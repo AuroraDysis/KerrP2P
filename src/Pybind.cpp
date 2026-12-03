@@ -173,7 +173,6 @@ PYBIND11_MODULE(pykerrp2p, mod) {
             .value("THETA_OUT_OF_RANGE", RayStatus::THETA_OUT_OF_RANGE)
             .value("ARGUMENT_ERROR", RayStatus::ARGUMENT_ERROR)
             .value("INTERNAL_ERROR", RayStatus::INTERNAL_ERROR)
-            .value("UNKOWN_ERROR", RayStatus::UNKOWN_ERROR)
             .export_values();
 
     py::enum_<Sign>(mod, "Sign")
